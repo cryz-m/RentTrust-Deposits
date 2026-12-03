@@ -1,0 +1,73 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build output
+dist/
+build/
+out/
+.next/
+.nuxt/
+.vercel/
+*.tsbuildinfo
+
+# Rust / Soroban
+target/
+**/target/
+Cargo.lock
+.wrangler/
+*.wasm
+!contracts/**/src/*.wasm
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.secret
+keystore/
+
+# Test / coverage
+coverage/
+.nyc_output/
+*.lcov
+test-results/
+playwright-report/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Package manager caches
+.npm/
+.yarn/
+.pnpm-store/
+.cache/
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-workspace
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Misc temp
+tmp/
+temp/
+*.tmp
+.turbo/
+
+
+# trash files
+.directory
