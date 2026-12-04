@@ -69,7 +69,7 @@ temp/
 .turbo/
 
 # Prisma generated client
-prisma/generated/
+**/prisma/generated/
 
 
 # trash files
