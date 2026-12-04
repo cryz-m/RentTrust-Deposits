@@ -13,7 +13,7 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
       property: true,
       escrowRecord: { select: { fundTxHash: true, releaseTxHash: true, fundedAt: true, resolvedAt: true } },
       claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, status: true, claimedAmount: true, currency: true, reason: true, createdAt: true } },
-      evidenceFiles: { select: { stage: true } },
+      evidenceFiles: { select: { id: true, stage: true, originalFilename: true, notes: true, createdAt: true } },
     },
   });
   if (!record) return NextResponse.json({ error: "Deposit link not found." }, { status: 404 });
@@ -25,6 +25,7 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
     deposit: {
       id: record.id, publicSlug: record.publicSlug, status: record.status, amount: Number(record.amount),
       currency: record.currency, checkInAt: record.checkInAt, checkoutAt: record.checkoutAt,
+      checkedInAt: record.checkedInAt, arrivalEvidenceEndsAt: record.arrivalEvidenceEndsAt,
       guestName: record.guestName, guestEmail: record.guestEmail, reservationCode: record.reservationCode,
       reviewDeadlineAt: record.reviewDeadlineAt,
       property: {
@@ -36,6 +37,7 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
       escrowRecord: record.escrowRecord,
       latestClaim: claim ? { ...claim, claimedAmount: Number(claim.claimedAmount) } : null,
       evidenceSummary: { total: record.evidenceFiles.length, byStage },
+      arrivalEvidence: record.evidenceFiles.filter((f) => f.stage === "ARRIVAL_2H"),
     },
   });
 }
