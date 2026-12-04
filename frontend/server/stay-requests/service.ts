@@ -72,8 +72,15 @@ async function notifySafely(deps: StayRequestDeps | undefined, notification: Not
 
 const iso = (d: Date | string | null | undefined) => (d == null ? null : new Date(d).toISOString());
 const cleanOptional = (v: unknown, max = 500) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
-function parseDate(value: unknown, label: string): Date {
-  const d = new Date(typeof value === "string" || value instanceof Date ? value : "");
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+/**
+ * Date-only inputs get standard Costa Rica (UTC-6, no DST) times so the deposit timeline is realistic:
+ * check-in 15:00 local (21:00Z) and check-out 11:00 local (17:00Z).
+ */
+const DEFAULT_TIME_UTC = { "check-in": "T21:00:00Z", "check-out": "T17:00:00Z" } as const;
+function parseDate(value: unknown, label: keyof typeof DEFAULT_TIME_UTC): Date {
+  const raw = typeof value === "string" && DATE_ONLY.test(value.trim()) ? `${value.trim()}${DEFAULT_TIME_UTC[label]}` : value;
+  const d = new Date(typeof raw === "string" || raw instanceof Date ? raw : "");
   if (Number.isNaN(d.getTime())) throw new StayRequestError(`Invalid ${label} date.`, 400);
   return d;
 }

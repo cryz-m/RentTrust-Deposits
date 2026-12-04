@@ -99,6 +99,8 @@ test("guest creates a pending stay request and the host is notified", async () =
   assert.equal(h.rows[0].hostId, "host_1");
   assert.equal(h.rows[0].guestEmail, "ana@example.test");
   assert.equal(h.rows[0].guestName, "Ana");
+  assert.equal(new Date(h.rows[0].checkInAt).toISOString(), "2026-12-10T21:00:00.000Z");
+  assert.equal(new Date(h.rows[0].checkoutAt).toISOString(), "2026-12-14T17:00:00.000Z");
   assert.equal(h.emails.length, 1);
   assert.equal(h.emails[0].template, "STAY_REQUEST_RECEIVED");
   assert.equal(h.emails[0].to, "host@example.test");

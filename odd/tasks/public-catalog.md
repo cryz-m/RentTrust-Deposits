@@ -18,10 +18,10 @@ Branch: `feat/public-catalog` · Delivery: ask-on-risk · Test runner: `pnpm tes
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
 | T0 | (prior) quick UX fixes | inline | done | 5e7bee4 |
-| T1 | S1, S3, S4 | inline | pending | |
-| T2 | S3, S4, S5 | inline | pending | |
-| T3 | S1, S3 | inline | pending | |
-| T4 | S4, S5 | inline | pending | |
+| T1 | S1, S3, S4 | inline | done | 1a90633 |
+| T2 | S3, S4, S5 | inline | done | 9a13525 |
+| T3 | S1, S3 | inline | done (browser check pending) | see T4 commit |
+| T4 | S4, S5 | inline | done (browser check pending) | this commit |
 
 - T1: schema (`Property.isPublic`, `StayRequest`) + additive migration. Risk: item 1 (migration, additive only).
 - T2: server services (catalog, stay requests, notifications) + API routes + tests.
@@ -35,3 +35,6 @@ Branch: `feat/public-catalog` · Delivery: ask-on-risk · Test runner: `pnpm tes
 - L3 (user): "creo que las 2 uno publico y link para compatir el admin comparte para todo el proceso"
 - L4 (user): "A) Solicitud"
 - L5: assumption — `isPublic` defaults to false so no existing property (and its address) becomes public without the host's consent.
+- L6: date-only requests get CR default times (check-in 15:00, check-out 11:00 local) so deposit windows work.
+- L7: tests 93/93, typecheck and lint clean. Browser check blocked: user's running `next dev` (PID 13217) holds the pre-migration Prisma client (PATCH isPublic → 500 "Unknown argument"); restart needed. Killing it was denied.
+- L8: home link to `/propiedades` edited in `frontend/app/page.tsx` but left uncommitted because that file carries the user's own pending changes.
