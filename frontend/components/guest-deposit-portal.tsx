@@ -1,12 +1,15 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
 
 interface PublicDepositData {
   id: string; publicSlug: string; status: string; amount: number; currency: string;
   checkInAt: string; checkoutAt: string; guestName: string | null; guestEmail: string | null;
+  reviewDeadlineAt?: string | null;
+  escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
   property: {
     name: string; address: string | null; reviewWindowHours: number;
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
@@ -77,6 +80,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const { property } = deposit;
   const meta = property.metadata;
   const statusMeta = getDepositStatusMeta(deposit.status);
+  const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"].includes(deposit.status);
   const fields = [
     ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
     ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
@@ -113,13 +117,23 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         </div>
       </section>
 
+      {isProtected && (
+        <GuestPaymentFlow
+          id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
+          reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
+          fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
+        />
+      )}
+
+      {!isProtected && (
       <div className="grid grid-cols-3 gap-2 text-center text-xs font-semibold">
         {([[1, "1. Tus datos"], [2, "2. Verificación"], [3, "3. Depósito"]] as const).map(([idx, label]) => (
           <div key={idx} className={`rounded-xl px-2 py-2 ${step === idx ? "bg-emerald-600 text-white" : step > idx ? "bg-emerald-100 text-emerald-800" : "border border-slate-200 bg-white text-slate-500"}`}>{label}</div>
         ))}
       </div>
+      )}
 
-      {step === 1 && (
+      {!isProtected && step === 1 && (
         <form onSubmit={handleSubmitInfo} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <h2 className="text-base font-bold text-slate-900">Confirma tus datos de huésped</h2>
           {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>}
@@ -138,17 +152,27 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         </form>
       )}
 
-      {step === 2 && (
+      {!isProtected && step === 2 && (
         <div className="space-y-3">
           <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para proteger tu depósito</p>
           <OtpLoginCard defaultRole="GUEST" nextPath={`/d/${slug}`} onAuthenticated={(user) => { setAuthUser(user); setStep(3); }} />
         </div>
       )}
 
-      {step === 3 && (
-        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center shadow-sm">
-          <p className="text-base font-bold text-emerald-900">Identidad verificada · Listo para completar tu depósito</p>
-          <p className="mt-1.5 text-sm text-emerald-800">Sesión activa como <span className="font-semibold">{authUser?.email ?? guestEmail}</span>.</p>
+      {!isProtected && step === 3 && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
+            Sesión verificada como <span className="font-semibold">{authUser?.email ?? guestEmail}</span>.
+          </div>
+          <GuestPaymentFlow
+            id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
+            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
+            fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
+            onFunded={(updated) => setDeposit((prev) => prev ? {
+              ...prev, status: updated.status, reviewDeadlineAt: updated.reviewDeadlineAt ?? prev.reviewDeadlineAt,
+              escrowRecord: { fundTxHash: updated.fundTxHash ?? prev.escrowRecord?.fundTxHash ?? null, releaseTxHash: updated.releaseTxHash ?? prev.escrowRecord?.releaseTxHash ?? null },
+            } : prev)}
+          />
         </div>
       )}
     </div>
