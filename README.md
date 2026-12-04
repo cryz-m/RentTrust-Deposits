@@ -54,9 +54,30 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
 5. Verify deployment health via `GET /api/health` and sponsor XLM balance via `GET /api/stellar/sponsor-health` (authenticated with `CRON_SECRET`).
 6. Server logs emit single-line JSON via `logStructured` (`frontend/server/observability/logger.ts`); when `SENTRY_DSN` is set, `captureServerError` forwards error events to Sentry.
 
+## Escrow, Wallet and Stellar Configuration
+
+All of these are server-side. In production, missing values fail closed and never fall back to dev keys.
+
+| Variable | Purpose |
+| --- | --- |
+| `TRUSTLESS_WORK_API_URL` / `TRUSTLESS_WORK_API_KEY` | Trustless Work v1 API (`https://dev.api.trustlesswork.com` for testnet) |
+| `TRUSTLESS_WORK_PLATFORM_FEE_PERCENT` | Platform fee as a percent (default `1`, max `99`). Trustless Work adds 0.3% |
+| `TRUSTLESS_WORK_RELEASE_SIGNER_SECRET` | Platform key for the `releaseSigner` role |
+| `TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET` | Platform key for the `disputeResolver` role |
+| `TRUSTLESS_WORK_PLATFORM_ADDRESS` | Receives the platform fee (needs a USDC trustline) |
+| `STELLAR_SPONSOR_SECRET_KEY` | Pays fee bumps and sponsors new accounts and USDC trustlines |
+| `STELLAR_NETWORK_PASSPHRASE` / `STELLAR_HORIZON_URL` | Network override (defaults to Testnet) |
+| `EMBEDDED_WALLET_PROVIDER=privy`, `EMBEDDED_WALLET_APP_ID`, `EMBEDDED_WALLET_APP_SECRET` | Privy server wallets (Stellar), signed via `raw_sign` |
+
+See [docs/escrow-roles.md](docs/escrow-roles.md) for who signs what and how fees reach the settlement amounts.
+
+Evidence uploads use a presigned PUT that signs `content-length` and `x-amz-checksum-sha256`. After uploading, the client calls `POST /api/evidence/:id/confirm` so the server can re-hash the stored object. Only confirmed evidence can be read or attached to claims.
+
 ## Pilot Test Flow (Stellar Testnet)
 
 1. **Host onboarding:** Host signs in with Email OTP or Google OAuth, registers a property, and generates a deposit link / QR code.
 2. **Guest funding:** Guest opens the public deposit link, accepts the legal consent terms, and funds the USDC security deposit on Stellar Testnet with fee sponsorship.
 3. **Stay lifecycle:** Deposit transitions through `FUNDED` -> `CHECKED_IN` -> `CHECKOUT_REVIEW`.
 4. **Settlement:** Host either approves full release to the guest, proposes a partial damage claim (guest can accept or dispute for mediator review), or lets the review window expire for automatic release by the cron job.
+
+Automated live run of the five scenarios: see [docs/testnet-e2e.md](docs/testnet-e2e.md).

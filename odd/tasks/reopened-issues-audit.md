@@ -22,14 +22,19 @@ Branch: `fix/reopened-issues-audit` (from `feat/public-catalog`) · Delivery: as
 
 | ID | Specs | Route | Status | Commit |
 |----|-------|-------|--------|--------|
-| T1 | S1 | inline | pending | |
-| T2 | S2 S3 S12 | inline | pending | |
-| T3 | S4 S5 S6 S7 S8 S12 | inline | pending | |
-| T4 | S9 S10 | inline | pending | |
-| T5 | S11 | inline | pending | |
+| T1 | S1 | inline | done | a15b3ef |
+| T2 | S2 S3 S12 | inline | done (live proof pending credentials) | 3cdf8e9 |
+| T3 | S4 S5 S6 S7 S8 S12 | inline | done | 85b5543 |
+| T4 | S9 S10 | inline | done | 0474573 (+ templates/receipt in 85b5543) |
+| T5 | S11 | inline | harness done; live run blocked on credentials | (this commit) |
 
 ## Log
 
 - L1 (2026-12-04, user): "se reabrieron issues revisalas y revisa que no hayan mockups y cosas raras audita y fixea"
 - L2: Baseline `pnpm test` 94/94 pass on `feat/public-catalog` HEAD b85cd96. Uncommitted user work in `frontend/app/page.tsx` and `next-env.d.ts` left untouched.
 - L3: Extra finding: evidence upload components swallow PUT failures (`.catch(() => null)`), so evidence is registered even if never uploaded. Folded into T1.
+- L4 (2026-12-04, user): "ten en cuenta que usaremos trustless work https://docs.trustlesswork.com/trustless-work/ai/mcp" → TW docs (MCP/ask endpoint) are the source of truth for payloads. Runtime stays REST + server-side XDR signing.
+- L5: Confirmed via TW docs: v1 (`dev.api`) deploy uses `roles` object and `trustline: { address: <USDC issuer>, symbol: "USDC" }`; `platformFee` is a percent. v1 resolve-dispute distributions total the remaining funds post-fees (0.3% TW + platformFee); escrow must be disputed first.
+- L6: Extra findings (T2/T3): dispute resolver and platform address fell back to the HOST wallet; release signer was the host; `/api/wallet/sign-xdr` was an unused blind-signing oracle (removed); Privy endpoints were invented (now `/v1/wallets` + `raw_sign`); fee-bump "txHash" was fabricated when nothing was submitted.
+- L7 (2026-12-04): Service tests rewritten on `tests/helpers/escrow-test-deps.ts` (real TW client, Swagger-required bodies, signature verified per required signer, resolve enforces disputed + post-fee total). Found while wiring e2e: `Number(null)` read a missing escrow balance as 0, so resolve sent empty distributions; fixed (unknown balance, empty list refused, zero balance throws). Arrival notification read `property` from the `update` result (Prisma does not return it); fixed. Verification: `pnpm test` 117/117, `tsc --noEmit` clean, `eslint` clean.
+- L8 (2026-12-04): T5 opt-in harness `tests-live/testnet-e2e.live.ts` + `.github/workflows/testnet-e2e.yml` (dispatch/nightly). Verified only that it skips with a reason without credentials; never run live. #24 acceptance stays open. Docs: README env table, docs/escrow-roles.md rewritten, docs/testnet-e2e.md, legal checklist evidence. `.env.example` not updated (read denied by local rule).

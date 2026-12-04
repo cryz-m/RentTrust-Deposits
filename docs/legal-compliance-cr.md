@@ -14,8 +14,14 @@ Internal checklist before enabling Stellar Mainnet and live fiat/USDC deposits i
 ## 3. Ministerio de Hacienda (Electronic Invoicing & Tax)
 - [ ] Keep security deposits segregated as **Garantía en custodia (exenta de IVA)** — never book principal deposits as platform revenue.
 - [ ] Configure platform electronic invoicing (*Factura Electrónica*) for any platform service fees charged in Costa Rica.
-- [ ] Notify lodging hosts in settlement receipts that they must issue a *Factura Electrónica* to the guest for any retained claim amount.
+- [x] Notify lodging hosts in settlement receipts that they must issue a *Factura Electrónica* to the guest for any retained claim amount.
+  - Evidence: `buildFiscalReceiptBreakdown` (`frontend/lib/legal-cr.ts`) is included in `DEPOSIT_RELEASED` and `DISPUTE_RESOLVED` emails, together with the platform and network fee lines (`tests/legal-consent.test.ts`).
 
 ## 4. Consumer Protection & Data Privacy (MEIC / PRODHAB)
-- [ ] Maintain immutable `TERMS_ACCEPTED` audit logs (`termsVersion`, `acceptedAt`, `ipAddress`, `userAgent`) prior to escrow funding.
+- [x] Maintain immutable `TERMS_ACCEPTED` audit logs (`termsVersion`, `acceptedAt`, `ipAddress`, `userAgent`) prior to escrow funding.
+  - Evidence: funding is refused without the event (`frontend/server/deposits/escrow.ts`, `tests/legal-consent.test.ts`).
 - [ ] Publish clear Spanish terms at `/legal/terms` covering Ley N.º 7472 transparency and Ley N.º 8968 (PRODHAB) data handling.
+
+## Ownership
+
+Unchecked items need sign-off from Costa Rican legal/fintech counsel before Mainnet. Engineering cannot close them. Record the reviewer and date next to each item when it is cleared.
