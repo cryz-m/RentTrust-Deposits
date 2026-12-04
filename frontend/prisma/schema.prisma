@@ -13,6 +13,13 @@ enum UserRole {
   ADMIN_MEDIATOR
 }
 
+enum StayRequestStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  CANCELLED
+}
+
 enum PropertyType {
   HOTEL
   AIRBNB
@@ -70,6 +77,8 @@ model User {
   proposedClaims    ClaimDispute[]   @relation("ClaimProposer")
   mediatedClaims    ClaimDispute[]   @relation("ClaimMediator")
   auditEvents       AuditEvent[]     @relation("AuditActor")
+  hostStayRequests  StayRequest[]    @relation("HostStayRequests")
+  guestStayRequests StayRequest[]    @relation("GuestStayRequests")
 
   @@index([role])
 }
@@ -87,14 +96,44 @@ model Property {
   reviewWindowHours          Int          @default(48)
   arrivalEvidenceWindowHours Int          @default(2)
   isActive                   Boolean      @default(true)
+  isPublic                   Boolean      @default(false)
   createdAt                  DateTime     @default(now())
   updatedAt                  DateTime     @updatedAt
 
   host            User             @relation(fields: [hostId], references: [id], onDelete: Restrict)
   depositRequests DepositRequest[]
+  stayRequests    StayRequest[]
 
   @@index([hostId])
   @@index([type])
+  @@index([isPublic, isActive])
+}
+
+model StayRequest {
+  id               String            @id @default(cuid())
+  propertyId       String
+  hostId           String
+  guestId          String
+  guestEmail       String
+  guestName        String?
+  guestPhone       String?
+  message          String?
+  checkInAt        DateTime
+  checkoutAt       DateTime
+  status           StayRequestStatus @default(PENDING)
+  depositRequestId String?           @unique
+  decidedAt        DateTime?
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  property       Property        @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  host           User            @relation("HostStayRequests", fields: [hostId], references: [id], onDelete: Restrict)
+  guest          User            @relation("GuestStayRequests", fields: [guestId], references: [id], onDelete: Restrict)
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: SetNull)
+
+  @@index([hostId, status])
+  @@index([guestId])
+  @@index([propertyId])
 }
 
 model DepositRequest {
@@ -127,6 +166,7 @@ model DepositRequest {
   evidenceFiles  EvidenceFile[]
   claimsDisputes ClaimDispute[]
   auditEvents    AuditEvent[]
+  stayRequest    StayRequest?
 
   @@index([status])
   @@index([checkoutAt])
