@@ -1,4 +1,5 @@
 import { createHmac, createHash, randomUUID } from "node:crypto";
+import { getSessionFromRequest } from "../auth/session.ts";
 
 export const ALLOWED_EVIDENCE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
 export const EVIDENCE_STAGES = ["ARRIVAL_2H", "CHECKOUT_CLAIM", "DISPUTE_RESPONSE"] as const;
@@ -95,6 +96,8 @@ export function createPresignedStorageUrl(p: { method: "PUT" | "GET"; key: strin
 }
 
 export function getEvidenceActor(request: Request): EvidenceActor | null {
+  const session = getSessionFromRequest(request);
+  if (session) return { id: session.userId, role: session.role, email: session.email };
   const id = request.headers.get("x-actor-id")?.trim();
   const role = request.headers.get("x-actor-role")?.trim();
   if (!id || !role || !ACTOR_ROLES.includes(role as ActorRole)) return null;
