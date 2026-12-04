@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { validateGuestInfoPayload } from "@/lib/deposit-ui";
+import { buildConsentRecord } from "@/lib/legal-cr";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { prisma } from "@/server/db";
 import { parsePropertyDescription } from "@/server/properties/service";
@@ -51,6 +52,7 @@ export async function POST(request: Request, context: { params: Promise<{ slug: 
   if (!record) return NextResponse.json({ error: "Deposit link not found." }, { status: 404 });
 
   const session = getSessionFromRequest(request);
+  const consent = buildConsentRecord({ request });
   const { guestName, guestEmail, guestPhone, documentId } = parsed.data;
   const notes = JSON.stringify({ guestPhone, ...(documentId ? { documentId } : {}) });
   const deposit = await prisma.$transaction(async (tx) => {
@@ -64,6 +66,13 @@ export async function POST(request: Request, context: { params: Promise<{ slug: 
         depositRequestId: record.id, actorId: session?.userId ?? null, actorRole: session?.role ?? "GUEST",
         eventType: "GUEST_INFO_SUBMITTED", fromStatus: record.status, toStatus: record.status,
         metadata: { guestName, guestEmail, guestPhone, hasDocumentId: Boolean(documentId) },
+      },
+    });
+    await tx.auditEvent.create({
+      data: {
+        depositRequestId: record.id, actorId: session?.userId ?? null, actorRole: session?.role ?? "GUEST",
+        eventType: "TERMS_ACCEPTED", fromStatus: record.status, toStatus: record.status,
+        metadata: { ...consent },
       },
     });
     return saved;

@@ -38,6 +38,9 @@ export interface EscrowDeps {
       upsert(args: { where: { depositRequestId: string }; create: Record<string, unknown>; update: Record<string, unknown> }): Promise<EscrowRecordData>;
       update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowRecordData>;
     };
+    auditEvent?: {
+      findFirst(args: { where: { depositRequestId: string; eventType: string } }): Promise<{ id: string } | null>;
+    };
   };
   trustlessWork?: Pick<TrustlessWorkClient, "deployEscrow" | "fundEscrow" | "platformFeeBps" | "disputeResolverAddress" | "platformAddress">;
   ensureWallet?: (userId: string, email: string) => Promise<string>;
@@ -117,6 +120,10 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   const { db, deposit, tw, ensureWallet, signXdr, wrapFeeBump, transitionStatus } = await resolveCtx(depositRequestId, actorId, actorRole, deps);
   if (deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Deposit must be PENDING_FUND to fund (current: ${deposit.status}).`, 409);
   if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked before funding escrow.", 400);
+  if (db.auditEvent?.findFirst) {
+    const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
+    if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
+  }
 
   const escrow = deposit.escrowRecord ?? (await deployDepositEscrow({ depositRequestId, actorId, actorRole }, deps)).escrow;
   const guestPublicKey = deposit.guest.stellarPublicKey ?? (await ensureWallet(deposit.guest.id, deposit.guest.email));
