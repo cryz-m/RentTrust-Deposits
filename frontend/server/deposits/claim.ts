@@ -1,0 +1,74 @@
+import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+
+export const CLAIM_CATEGORIES = ["DAMAGE", "EXTRA_CONSUMPTION", "KEYS", "OTHER"] as const;
+export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
+const CLAIMABLE: readonly DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
+
+type DepositRow = { id: string; hostId: string; amount: unknown; currency: string; status: DepositStatus };
+type ClaimRow = { id: string; depositRequestId: string; proposedById: string; claimedAmount: unknown; currency: string; reason: string; status: string };
+
+export interface ProposeClaimInput {
+  depositRequestId: string; actorId: string; actorRole: EscrowActorRole;
+  category: ClaimCategory; claimedAmount: number; reason: string; evidenceFileIds: string[];
+}
+
+export interface ClaimDb {
+  depositRequest: {
+    findUnique(args: { where: { id: string } }): Promise<DepositRow | null>;
+    update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<DepositRow>;
+  };
+  evidenceFile: {
+    findMany(args: { where: { id: { in: string[] }; depositRequestId: string }; select: { id: boolean } }): Promise<Array<{ id: string }>>;
+    updateMany(args: { where: { id: { in: string[] }; depositRequestId: string }; data: { claimDisputeId: string } }): Promise<{ count: number }>;
+  };
+  claimDispute: { create(args: { data: Record<string, unknown> }): Promise<ClaimRow> };
+  auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
+}
+
+export async function proposePartialClaim(
+  { depositRequestId, actorId, actorRole, category, claimedAmount, reason, evidenceFileIds }: ProposeClaimInput,
+  deps?: { db?: ClaimDb },
+) {
+  if (actorRole !== "HOST" && actorRole !== "ADMIN_MEDIATOR") throw new EscrowServiceError("Forbidden.", 403);
+  if (!CLAIM_CATEGORIES.includes(category)) throw new EscrowServiceError("Invalid claim category.", 400);
+  const trimmedReason = reason.trim();
+  if (!trimmedReason) throw new EscrowServiceError("Claim reason is required.", 400);
+  const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
+  if (ids.length === 0) throw new EscrowServiceError("At least one photo or receipt evidence file is required.", 400);
+  if (!Number.isFinite(claimedAmount) || claimedAmount <= 0) throw new EscrowServiceError("Claimed amount must be greater than zero.", 400);
+
+  const run = async (db: ClaimDb) => {
+    const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId } });
+    if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
+    if (actorRole === "HOST" && deposit.hostId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
+    if (!CLAIMABLE.includes(deposit.status)) throw new EscrowServiceError(`Cannot propose claim in status ${deposit.status}.`, 409);
+
+    const depositAmount = Number(deposit.amount);
+    if (claimedAmount > depositAmount) throw new EscrowServiceError("Claimed amount cannot exceed deposit amount.", 400);
+    const matched = await db.evidenceFile.findMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, select: { id: true } });
+    if (matched.length !== ids.length) throw new EscrowServiceError("One or more evidence files were not found for this deposit.", 400);
+
+    const guestRefundAmount = Number((depositAmount - claimedAmount).toFixed(6));
+    const claim = await db.claimDispute.create({
+      data: {
+        depositRequestId: deposit.id, proposedById: actorId, claimedAmount,
+        currency: deposit.currency || "USDC", reason: `[${category}] ${trimmedReason}`, status: "PROPOSED",
+      },
+    });
+    await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, data: { claimDisputeId: claim.id } });
+    const updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: { status: "CLAIM_PROPOSED", reviewDeadlineAt: null } });
+    await db.auditEvent.create({
+      data: {
+        depositRequestId: deposit.id, actorId, actorRole, eventType: "CLAIM_PROPOSED",
+        fromStatus: deposit.status, toStatus: "CLAIM_PROPOSED",
+        metadata: { claimDisputeId: claim.id, category, claimedAmount, guestRefundAmount, evidenceFileIds: ids },
+      },
+    });
+    return { claim, deposit: updatedDeposit, breakdown: { depositAmount, claimedAmount, guestRefundAmount } };
+  };
+
+  if (deps?.db) return run(deps.db);
+  const { prisma } = await import("@/server/db");
+  return prisma.$transaction((tx) => run(tx as unknown as ClaimDb));
+}
