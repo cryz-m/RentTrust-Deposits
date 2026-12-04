@@ -1,0 +1,241 @@
+generator client {
+  provider = "prisma-client"
+  output   = "./generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  GUEST
+  HOST
+  ADMIN_MEDIATOR
+}
+
+enum PropertyType {
+  HOTEL
+  AIRBNB
+  VACATION_RENTAL
+  OTHER
+}
+
+enum DepositStatus {
+  DRAFT
+  PENDING_FUND
+  FUNDED
+  CHECKED_IN
+  CHECKOUT_REVIEW
+  CLAIM_PROPOSED
+  DISPUTE_OPEN
+  RELEASED
+  RESOLVED_SPLIT
+  CANCELLED
+}
+
+enum EscrowNetwork {
+  TESTNET
+  MAINNET
+}
+
+enum EvidenceStage {
+  ARRIVAL_2H
+  CHECKOUT_CLAIM
+  DISPUTE_RESPONSE
+}
+
+enum ClaimDisputeStatus {
+  PROPOSED
+  ACCEPTED_BY_GUEST
+  DISPUTED
+  RESOLVED_SPLIT
+  REJECTED
+  CANCELLED
+}
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  name             String?
+  role             UserRole  @default(GUEST)
+  stellarPublicKey String?   @unique
+  emailVerifiedAt  DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  properties        Property[]
+  hostedDeposits    DepositRequest[] @relation("HostDeposits")
+  guestDeposits     DepositRequest[] @relation("GuestDeposits")
+  uploadedEvidences EvidenceFile[]   @relation("EvidenceUploader")
+  proposedClaims    ClaimDispute[]   @relation("ClaimProposer")
+  mediatedClaims    ClaimDispute[]   @relation("ClaimMediator")
+  auditEvents       AuditEvent[]     @relation("AuditActor")
+
+  @@index([role])
+}
+
+model Property {
+  id                         String       @id @default(cuid())
+  hostId                     String
+  name                       String
+  type                       PropertyType
+  description                String?
+  address                    String?
+  countryCode                String       @default("CR")
+  currency                   String       @default("USDC")
+  defaultDepositAmount       Decimal?     @db.Decimal(18, 6)
+  reviewWindowHours          Int          @default(48)
+  arrivalEvidenceWindowHours Int          @default(2)
+  isActive                   Boolean      @default(true)
+  createdAt                  DateTime     @default(now())
+  updatedAt                  DateTime     @updatedAt
+
+  host            User             @relation(fields: [hostId], references: [id], onDelete: Restrict)
+  depositRequests DepositRequest[]
+
+  @@index([hostId])
+  @@index([type])
+}
+
+model DepositRequest {
+  id                    String        @id @default(cuid())
+  publicSlug            String        @unique
+  propertyId            String
+  hostId                String
+  guestId               String?
+  guestEmail            String
+  guestName             String?
+  reservationCode       String?
+  amount                Decimal       @db.Decimal(18, 6)
+  currency              String        @default("USDC")
+  status                DepositStatus @default(DRAFT)
+  checkInAt             DateTime
+  checkoutAt            DateTime
+  checkedInAt           DateTime?
+  arrivalEvidenceEndsAt DateTime?
+  reviewDeadlineAt      DateTime?
+  releasedAt            DateTime?
+  cancelledAt           DateTime?
+  notes                 String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  property       Property       @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  host           User           @relation("HostDeposits", fields: [hostId], references: [id], onDelete: Restrict)
+  guest          User?          @relation("GuestDeposits", fields: [guestId], references: [id], onDelete: SetNull)
+  escrowRecord   EscrowRecord?
+  evidenceFiles  EvidenceFile[]
+  claimsDisputes ClaimDispute[]
+  auditEvents    AuditEvent[]
+
+  @@index([status])
+  @@index([checkoutAt])
+  @@index([status, checkoutAt])
+  @@index([propertyId])
+  @@index([hostId])
+  @@index([guestId])
+  @@index([guestEmail])
+}
+
+model EscrowRecord {
+  id                     String        @id @default(cuid())
+  depositRequestId       String        @unique
+  contractId             String        @unique
+  engagementId           String        @unique
+  network                EscrowNetwork @default(TESTNET)
+  assetCode              String        @default("USDC")
+  assetIssuer            String
+  approverAddress        String
+  serviceProviderAddress String
+  releaseSignerAddress   String
+  disputeResolverAddress String
+  platformAddress        String
+  platformFeeBps         Int           @default(100)
+  expectedAmount         Decimal       @db.Decimal(18, 6)
+  fundedAmount           Decimal       @default(0) @db.Decimal(18, 6)
+  releasedToGuestAmount  Decimal       @default(0) @db.Decimal(18, 6)
+  releasedToHostAmount   Decimal       @default(0) @db.Decimal(18, 6)
+  deployTxHash           String?
+  fundTxHash             String?
+  releaseTxHash          String?
+  fundedAt               DateTime?
+  resolvedAt             DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+
+  @@index([network])
+}
+
+model EvidenceFile {
+  id               String        @id @default(cuid())
+  depositRequestId String
+  claimDisputeId   String?
+  uploaderId       String
+  uploaderRole     UserRole
+  stage            EvidenceStage
+  storageKey       String        @unique
+  originalFilename String?
+  mimeType         String
+  sizeBytes        Int
+  sha256Hash       String
+  notes            String?
+  createdAt        DateTime      @default(now())
+
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  claimDispute   ClaimDispute?  @relation(fields: [claimDisputeId], references: [id], onDelete: SetNull)
+  uploader       User           @relation("EvidenceUploader", fields: [uploaderId], references: [id], onDelete: Restrict)
+
+  @@index([depositRequestId, stage])
+  @@index([claimDisputeId])
+  @@index([uploaderId])
+  @@index([sha256Hash])
+}
+
+model ClaimDispute {
+  id                     String             @id @default(cuid())
+  depositRequestId       String
+  proposedById           String
+  claimedAmount          Decimal            @db.Decimal(18, 6)
+  currency               String             @default("USDC")
+  reason                 String
+  status                 ClaimDisputeStatus @default(PROPOSED)
+  guestRespondedAt       DateTime?
+  guestResponseNote      String?
+  mediatorId             String?
+  mediatorResolutionNote String?
+  resolvedHostAmount     Decimal?           @db.Decimal(18, 6)
+  resolvedGuestAmount    Decimal?           @db.Decimal(18, 6)
+  resolvedAt             DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  proposedBy     User           @relation("ClaimProposer", fields: [proposedById], references: [id], onDelete: Restrict)
+  mediator       User?          @relation("ClaimMediator", fields: [mediatorId], references: [id], onDelete: SetNull)
+  evidenceFiles  EvidenceFile[]
+
+  @@index([depositRequestId, status])
+  @@index([status])
+  @@index([mediatorId])
+}
+
+model AuditEvent {
+  id               String         @id @default(cuid())
+  depositRequestId String?
+  actorId          String?
+  actorRole        UserRole?
+  eventType        String
+  fromStatus       DepositStatus?
+  toStatus         DepositStatus?
+  metadata         Json?
+  createdAt        DateTime       @default(now())
+
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  actor          User?           @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([depositRequestId, createdAt])
+  @@index([actorId])
+  @@index([eventType])
+}

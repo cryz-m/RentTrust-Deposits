@@ -68,6 +68,9 @@ temp/
 *.tmp
 .turbo/
 
+# Prisma generated client
+**/prisma/generated/
+
 
 # trash files
 .directory
