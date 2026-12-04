@@ -1,6 +1,7 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { trustlessWork, type TrustlessWorkClient } from "../../lib/trustless-work.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
 import { ensureUserEmbeddedWallet } from "../wallet/embedded-wallet.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -91,5 +92,8 @@ export async function resolveDisputeSplit(
     metadata: { claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, releaseTxHash, hostAmount, guestAmount, justification: trimmedJustification, hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null },
   });
 
+  for (const to of [deposit.host.email, deposit.guest?.email ?? deposit.guestEmail].filter(Boolean)) {
+    void sendTransactionalNotification({ to, template: "DISPUTE_RESOLVED", depositRequestId: deposit.id, data: { hostAmount, guestAmount, currency: deposit.currency, reason: trimmedJustification, depositSlug: deposit.publicSlug } }).catch(() => {});
+  }
   return { deposit: updatedDeposit, escrow: updatedEscrow, claim: updatedClaim, releaseTxHash, hostPayout, guestPayout };
 }

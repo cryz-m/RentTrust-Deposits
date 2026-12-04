@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { sendTransactionalNotification } from "../server/notifications/service.ts";
+import { renderNotificationEmail, type NotificationTemplate } from "../server/notifications/templates.ts";
+
+const TEMPLATES: NotificationTemplate[] = [
+  "OTP_VERIFICATION",
+  "DEPOSIT_FUNDED",
+  "ARRIVAL_WINDOW_OPEN",
+  "CHECKOUT_REVIEW_REMINDER",
+  "CLAIM_PROPOSED",
+  "DISPUTE_RESOLVED",
+  "DEPOSIT_RELEASED",
+];
+
+test("renderNotificationEmail renders all 7 templates in es and en with branding and action link", () => {
+  const prevUrl = process.env.NEXT_PUBLIC_APP_URL;
+  process.env.NEXT_PUBLIC_APP_URL = "https://app.renttrust.test/";
+  try {
+    for (const template of TEMPLATES) {
+      for (const locale of ["es", "en"] as const) {
+        const rendered = renderNotificationEmail({
+          template,
+          locale,
+          data: { code: "123456", amount: "250", currency: "USDC", propertyName: "Casa Sol", depositSlug: "casa-sol", claimedAmount: "50", hostAmount: "50", guestAmount: "200", reason: "Broken glass" },
+        });
+        assert.ok(rendered.subject.length > 0);
+        assert.ok(rendered.html.includes("RentTrust"));
+        assert.ok(rendered.html.includes("https://app.renttrust.test/"));
+        assert.ok(rendered.text.includes("https://app.renttrust.test/"));
+      }
+    }
+  } finally {
+    process.env.NEXT_PUBLIC_APP_URL = prevUrl;
+  }
+});
+
+test("sendTransactionalNotification uses simulated fallback and logs AuditEvent when API key is unset", async () => {
+  const prevKey = process.env.EMAIL_PROVIDER_API_KEY;
+  process.env.EMAIL_PROVIDER_API_KEY = "replace-with-email-provider-api-key";
+  const audits: Array<Record<string, unknown>> = [];
+  try {
+    const res = await sendTransactionalNotification(
+      { to: "guest@example.com", template: "DEPOSIT_FUNDED", depositRequestId: "dep_1", data: { amount: "250", currency: "USDC" } },
+      { db: { auditEvent: { create: async ({ data }) => audits.push(data) } } },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, "simulated");
+    assert.equal(audits.length, 1);
+    assert.equal(audits[0].eventType, "NOTIFICATION_SENT");
+    assert.equal(audits[0].depositRequestId, "dep_1");
+    assert.deepEqual(audits[0].metadata, { recipient: "guest@example.com", template: "DEPOSIT_FUNDED", channel: "EMAIL", providerMessageId: null, mode: "simulated" });
+  } finally {
+    process.env.EMAIL_PROVIDER_API_KEY = prevKey;
+  }
+});
+
+test("sendTransactionalNotification delivers via Resend API and logs SENT or FAILED AuditEvent", async () => {
+  const prevKey = process.env.EMAIL_PROVIDER_API_KEY;
+  process.env.EMAIL_PROVIDER_API_KEY = "re_test_key_123";
+  const audits: Array<Record<string, unknown>> = [];
+  const db = { auditEvent: { create: async ({ data }: { data: Record<string, unknown> }) => audits.push(data) } };
+  try {
+    const okRes = await sendTransactionalNotification(
+      { to: "host@example.com", template: "DISPUTE_RESOLVED", depositRequestId: "dep_2", locale: "en", data: { hostAmount: "50", guestAmount: "150" } },
+      { db, fetch: async () => new Response(JSON.stringify({ id: "msg_resend_1" }), { status: 200 }) },
+    );
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.mode, "resend");
+    assert.equal(okRes.providerMessageId, "msg_resend_1");
+    assert.equal(audits[0].eventType, "NOTIFICATION_SENT");
+
+    const failRes = await sendTransactionalNotification(
+      { to: "guest@example.com", template: "CLAIM_PROPOSED", depositRequestId: "dep_2", data: { claimedAmount: "50" } },
+      { db, fetch: async () => new Response("bad", { status: 502 }) },
+    );
+    assert.equal(failRes.ok, false);
+    assert.equal(failRes.status, "FAILED");
+    assert.equal(audits[1].eventType, "NOTIFICATION_FAILED");
+  } finally {
+    process.env.EMAIL_PROVIDER_API_KEY = prevKey;
+  }
+});

@@ -1,5 +1,6 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { TrustlessWorkApiError, trustlessWork, type TrustlessWorkClient } from "../../lib/trustless-work.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
 import { ensureUserEmbeddedWallet, signUserTransactionXdr } from "../wallet/embedded-wallet.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -125,5 +126,8 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   const updatedDeposit = await transitionStatus({
     depositRequestId: deposit.id, toStatus: "FUNDED", actorId, actorRole, eventType: "ESCROW_FUNDED", metadata: { contractId: escrow.contractId, fundTxHash },
   });
+  for (const to of [deposit.guest.email, deposit.host.email]) {
+    void sendTransactionalNotification({ to, template: "DEPOSIT_FUNDED", depositRequestId: deposit.id, data: { amount: String(deposit.amount), currency: deposit.currency, propertyName: deposit.property?.name, depositSlug: deposit.publicSlug } }).catch(() => {});
+  }
   return { escrow: updatedEscrow, deposit: updatedDeposit };
 }
