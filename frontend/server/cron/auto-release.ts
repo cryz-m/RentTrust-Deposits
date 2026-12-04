@@ -1,5 +1,6 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { approveAndReleaseDeposit, type ReleaseDepositInput } from "../deposits/release.ts";
+import { captureServerError, logStructured } from "../observability/logger.ts";
 
 const ELIGIBLE_STATUSES: DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 const OPEN_CLAIM_STATUSES = ["PROPOSED", "DISPUTED"] as const;
@@ -103,11 +104,18 @@ export async function runAutoReleaseCron(
         releasedIds.push(deposit.id);
       } catch (error) {
         errors.push({ depositId: deposit.id, message: error instanceof Error ? error.message : String(error) });
+        await captureServerError(error, { job: "auto-release", depositId: deposit.id });
       } finally {
         activeDepositLocks.delete(deposit.id);
       }
     }
 
+    logStructured("info", "cron_auto_release_completed", {
+      processed: candidates.length,
+      releasedCount: releasedIds.length,
+      skippedCount: skippedIds.length,
+      errorCount: errors.length,
+    });
     return { processed: candidates.length, releasedIds, skippedIds, errors };
   } finally {
     if (advisoryAcquired && typeof db?.$queryRaw === "function") {
