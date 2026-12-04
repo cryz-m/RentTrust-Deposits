@@ -56,3 +56,29 @@ export function formatCountdown(
   if (hours > 0) return `Auto-devolución en ${hours}h ${minutes}m`;
   return `Auto-devolución en ${Math.max(1, minutes)}m`;
 }
+
+export interface GuestInfoInput { guestName: string; guestEmail: string; guestPhone: string; documentId?: string }
+
+export function formatPublicAmount(amount: number, currency: string): string {
+  const code = currency === "USDC" ? "USD" : currency;
+  const formatted = new Intl.NumberFormat(code === "CRC" ? "es-CR" : "en-US", {
+    style: "currency", currency: code === "CRC" ? "CRC" : "USD", maximumFractionDigits: code === "CRC" ? 0 : 2,
+  }).format(amount);
+  return code === "CRC" ? formatted : `${formatted} USD`;
+}
+
+export const formatAutoReturnWindow = (hours: number): string => `Devolución automática en ${hours}h post check-out`;
+
+export function validateGuestInfoPayload(raw: unknown): { ok: true; data: GuestInfoInput } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid request payload." };
+  const b = raw as Record<string, unknown>;
+  const guestName = typeof b.guestName === "string" ? b.guestName.trim() : "";
+  const guestEmail = typeof b.guestEmail === "string" ? b.guestEmail.trim().toLowerCase() : "";
+  const guestPhone = typeof b.guestPhone === "string" ? b.guestPhone.trim() : "";
+  const documentId = typeof b.documentId === "string" ? b.documentId.trim() : "";
+  if (!guestName) return { ok: false, error: "Full name is required." };
+  if (!guestEmail || !guestEmail.includes("@") || !guestEmail.includes(".")) return { ok: false, error: "Valid email is required." };
+  if (guestPhone.length < 6) return { ok: false, error: "Valid WhatsApp phone number is required." };
+  if (b.acceptedTerms !== true) return { ok: false, error: "You must accept the refundable deposit rules." };
+  return { ok: true, data: { guestName, guestEmail, guestPhone, ...(documentId ? { documentId } : {}) } };
+}
