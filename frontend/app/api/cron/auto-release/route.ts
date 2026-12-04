@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { runAutoReleaseCron } from "@/server/cron/auto-release";
+import { sendCheckoutReviewReminders } from "@/server/cron/checkout-reminders";
+import { escalateExpiredClaims } from "@/server/deposits/claim-response";
 
 function isAuthorized(request: Request): boolean {
   const secret = process.env.CRON_SECRET?.trim();
@@ -19,7 +21,10 @@ async function handleCron(request: Request) {
   const rawLimit = Number(url.searchParams.get("limit"));
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : undefined;
   const summary = await runAutoReleaseCron({ limit });
-  return NextResponse.json(summary);
+  // Same 15-minute schedule: escalate unanswered claims (48h) and send checkout review reminders.
+  const claims = await escalateExpiredClaims({ limit });
+  const reminders = await sendCheckoutReviewReminders({ limit });
+  return NextResponse.json({ ...summary, escalatedClaimIds: claims.escalatedIds, escalationErrors: claims.errors, remindedIds: reminders.remindedIds });
 }
 
 export async function GET(request: Request) {

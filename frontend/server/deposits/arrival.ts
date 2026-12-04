@@ -1,4 +1,5 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 
 export const MAX_ARRIVAL_PHOTOS = 3;
@@ -24,12 +25,13 @@ export interface ArrivalWindowState {
 type ArrivalDepositRow = {
   id: string; hostId: string; guestId: string | null; status: DepositStatus;
   checkInAt: Date; checkedInAt: Date | null; arrivalEvidenceEndsAt: Date | null;
-  property?: { arrivalEvidenceWindowHours: number } | null;
+  guestEmail?: string; publicSlug?: string;
+  property?: { arrivalEvidenceWindowHours: number; name?: string } | null;
 };
 
 export interface ArrivalDb {
   depositRequest: {
-    findUnique(args: { where: { id: string }; include?: { property: { select: { arrivalEvidenceWindowHours: boolean } } } }): Promise<ArrivalDepositRow | null>;
+    findUnique(args: { where: { id: string }; include?: { property: { select: { arrivalEvidenceWindowHours: boolean; name: boolean } } } }): Promise<ArrivalDepositRow | null>;
     update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ArrivalDepositRow>;
   };
   auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
@@ -51,15 +53,18 @@ export function validateArrivalEvidenceUpload(state: ArrivalWindowState): void {
 
 export async function recordArrivalCheckIn(
   { depositRequestId, actorId, actorRole }: { depositRequestId: string; actorId: string; actorRole: EscrowActorRole },
-  deps?: { db?: ArrivalDb; now?: () => Date },
+  deps?: { db?: ArrivalDb; now?: () => Date; notify?: typeof sendTransactionalNotification },
 ) {
+  // `update` does not return the property relation, so keep what the notification needs from the read.
+  let notice: { guestEmail?: string | null; publicSlug?: string; propertyName?: string } = {};
   const run = async (db: ArrivalDb) => {
-    const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { property: { select: { arrivalEvidenceWindowHours: true } } } });
+    const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { property: { select: { arrivalEvidenceWindowHours: true, name: true } } } });
     if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
     if (actorRole === "HOST" && deposit.hostId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
     if (actorRole === "GUEST" && deposit.guestId && deposit.guestId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
     if (deposit.status === "CHECKED_IN") return { deposit, alreadyCheckedIn: true };
     if (deposit.status !== "FUNDED") throw new EscrowServiceError(`Cannot check in deposit in status ${deposit.status}.`, 409);
+    notice = { guestEmail: deposit.guestEmail, publicSlug: deposit.publicSlug, propertyName: deposit.property?.name };
 
     const now = deps?.now ? deps.now() : new Date();
     const hours = deposit.property?.arrivalEvidenceWindowHours ?? DEFAULT_ARRIVAL_WINDOW_HOURS;
@@ -75,7 +80,12 @@ export async function recordArrivalCheckIn(
     return { deposit: updated, alreadyCheckedIn: false };
   };
 
-  if (deps?.db) return run(deps.db);
-  const { prisma } = await import("@/server/db");
-  return prisma.$transaction((tx) => run(tx as unknown as ArrivalDb));
+  const result = deps?.db ? await run(deps.db) : await (await import("@/server/db")).prisma.$transaction((tx) => run(tx as unknown as ArrivalDb));
+  if (!result.alreadyCheckedIn && notice.guestEmail) {
+    void (deps?.notify ?? sendTransactionalNotification)({
+      to: notice.guestEmail, template: "ARRIVAL_WINDOW_OPEN", depositRequestId: result.deposit.id,
+      data: { depositSlug: notice.publicSlug, propertyName: notice.propertyName },
+    }).catch(() => {});
+  }
+  return result;
 }
