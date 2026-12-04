@@ -1,11 +1,12 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 
 export const CLAIM_CATEGORIES = ["DAMAGE", "EXTRA_CONSUMPTION", "KEYS", "OTHER"] as const;
 export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
 const CLAIMABLE: readonly DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 
-type DepositRow = { id: string; hostId: string; amount: unknown; currency: string; status: DepositStatus };
+type DepositRow = { id: string; hostId: string; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus };
 type ClaimRow = { id: string; depositRequestId: string; proposedById: string; claimedAmount: unknown; currency: string; reason: string; status: string };
 
 export interface ProposeClaimInput {
@@ -65,6 +66,9 @@ export async function proposePartialClaim(
         metadata: { claimDisputeId: claim.id, category, claimedAmount, guestRefundAmount, evidenceFileIds: ids },
       },
     });
+    if (deposit.guestEmail) {
+      void sendTransactionalNotification({ to: deposit.guestEmail, template: "CLAIM_PROPOSED", depositRequestId: deposit.id, data: { claimedAmount, guestRefundAmount, currency: deposit.currency, reason: trimmedReason, depositSlug: deposit.publicSlug } }).catch(() => {});
+    }
     return { claim, deposit: updatedDeposit, breakdown: { depositAmount, claimedAmount, guestRefundAmount } };
   };
 

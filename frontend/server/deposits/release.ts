@@ -1,6 +1,7 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { trustlessWork, type TrustlessWorkClient } from "../../lib/trustless-work.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
 import { ensureUserEmbeddedWallet, signUserTransactionXdr } from "../wallet/embedded-wallet.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -99,5 +100,9 @@ export async function approveAndReleaseDeposit(
     metadata: { contractId: escrow.contractId, approveTxHash, releaseTxHash, payoutId: payout.payoutId, reason: reason ?? null },
   });
 
+  const guestTo = deposit.guest?.email ?? deposit.guestEmail;
+  if (guestTo) {
+    void sendTransactionalNotification({ to: guestTo, template: "DEPOSIT_RELEASED", depositRequestId: deposit.id, data: { amount: String(deposit.amount) } }).catch(() => {});
+  }
   return { deposit: updatedDeposit, escrow: updatedEscrow, releaseTxHash, payout };
 }

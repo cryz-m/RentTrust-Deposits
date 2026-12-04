@@ -1,0 +1,93 @@
+import { renderNotificationEmail, type NotificationLocale, type NotificationTemplate } from "./templates.ts";
+
+export interface SendNotificationInput {
+  to: string;
+  template: NotificationTemplate;
+  depositRequestId?: string;
+  locale?: NotificationLocale;
+  data?: Record<string, string | number | undefined>;
+}
+
+export interface NotificationDeps {
+  db?: { auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> } };
+  fetch?: typeof fetch;
+}
+
+export interface SendNotificationResult {
+  ok: boolean;
+  status: "SENT" | "FAILED";
+  mode: "resend" | "simulated";
+  providerMessageId: string | null;
+  error?: string;
+}
+
+function isResendConfigured(): boolean {
+  const key = process.env.EMAIL_PROVIDER_API_KEY?.trim();
+  return Boolean(key && !key.startsWith("replace-with-") && !key.includes("placeholder"));
+}
+
+async function recordAudit(
+  deps: NotificationDeps | undefined,
+  depositRequestId: string | undefined,
+  eventType: "NOTIFICATION_SENT" | "NOTIFICATION_FAILED",
+  metadata: Record<string, unknown>,
+) {
+  const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<NotificationDeps["db"]>);
+  await db.auditEvent.create({
+    data: { depositRequestId: depositRequestId ?? null, eventType, metadata },
+  });
+}
+
+export async function sendTransactionalNotification(
+  { to, template, depositRequestId, locale = "es", data }: SendNotificationInput,
+  deps?: NotificationDeps,
+): Promise<SendNotificationResult> {
+  const rendered = renderNotificationEmail({ template, locale, data });
+  let providerMessageId: string | null = null;
+  let mode: "resend" | "simulated" = "simulated";
+  let error: string | undefined;
+
+  if (isResendConfigured()) {
+    mode = "resend";
+    try {
+      const fetchImpl = deps?.fetch ?? fetch;
+      const res = await fetchImpl("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${process.env.EMAIL_PROVIDER_API_KEY!.trim()}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: process.env.EMAIL_FROM?.trim() || "RentTrust Deposits <no-reply@renttrust.app>",
+          to: [to],
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+        }),
+      });
+      if (!res.ok) {
+        error = `Resend API error (${res.status})`;
+      } else {
+        const body = (await res.json().catch(() => ({}))) as { id?: string };
+        providerMessageId = body.id ?? null;
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : "Failed to send email";
+    }
+  } else {
+    console.info(JSON.stringify({ event: "NOTIFICATION_SIMULATED", channel: "EMAIL", to, template, subject: rendered.subject }));
+  }
+
+  const status = error ? "FAILED" : "SENT";
+  const eventType = error ? "NOTIFICATION_FAILED" : "NOTIFICATION_SENT";
+  await recordAudit(deps, depositRequestId, eventType, {
+    recipient: to,
+    template,
+    channel: "EMAIL",
+    providerMessageId,
+    mode,
+    ...(error ? { error } : {}),
+  });
+
+  return { ok: !error, status, mode, providerMessageId, ...(error ? { error } : {}) };
+}
