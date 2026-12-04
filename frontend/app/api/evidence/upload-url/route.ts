@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/server/db";
+import { getArrivalWindowState, validateArrivalEvidenceUpload } from "@/server/deposits/arrival";
+import { EscrowServiceError } from "@/server/deposits/escrow";
 import { EvidenceValidationError, buildEvidenceStorageKey, canActorAccessDeposit, createPresignedStorageUrl, getEvidenceActor, validateEvidenceUploadInput } from "@/server/storage/presigned-s3";
 
 const TTL_SECONDS = 300;
@@ -19,10 +21,15 @@ export async function POST(request: Request) {
     const validated = validateEvidenceUploadInput(body);
     const deposit = await prisma.depositRequest.findUnique({
       where: { id: validated.depositRequestId },
-      select: { id: true, hostId: true, guestId: true, guestEmail: true },
+      select: { id: true, hostId: true, guestId: true, guestEmail: true, checkInAt: true, checkedInAt: true, arrivalEvidenceEndsAt: true, property: { select: { arrivalEvidenceWindowHours: true } } },
     });
     if (!deposit) return NextResponse.json({ error: "Deposit request not found." }, { status: 404 });
     if (!canActorAccessDeposit(actor, deposit)) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+
+    if (validated.stage === "ARRIVAL_2H") {
+      const existingCount = await prisma.evidenceFile.count({ where: { depositRequestId: deposit.id, stage: "ARRIVAL_2H" } });
+      validateArrivalEvidenceUpload(getArrivalWindowState({ checkInAt: deposit.checkInAt, checkedInAt: deposit.checkedInAt, arrivalEvidenceEndsAt: deposit.arrivalEvidenceEndsAt, windowHours: deposit.property.arrivalEvidenceWindowHours, existingCount }));
+    }
 
     const claimDisputeId = typeof body.claimDisputeId === "string" ? body.claimDisputeId.trim() || null : null;
     if (claimDisputeId) {
@@ -52,6 +59,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl, expiresInSeconds: TTL_SECONDS }, { status: 201 });
   } catch (error) {
     if (error instanceof EvidenceValidationError) return NextResponse.json({ error: error.message }, { status: 400 });
+    if (error instanceof EscrowServiceError) return NextResponse.json({ error: error.message }, { status: error.status });
     throw error;
   }
 }

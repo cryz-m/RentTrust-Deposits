@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { ArrivalEvidenceCard, type ArrivalEvidenceItem } from "@/components/arrival-evidence-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
@@ -8,10 +9,12 @@ import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from
 interface PublicDepositData {
   id: string; publicSlug: string; status: string; amount: number; currency: string;
   checkInAt: string; checkoutAt: string; guestName: string | null; guestEmail: string | null;
+  checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
   reviewDeadlineAt?: string | null;
+  arrivalEvidence?: ArrivalEvidenceItem[];
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
   property: {
-    name: string; address: string | null; reviewWindowHours: number;
+    name: string; address: string | null; reviewWindowHours: number; arrivalEvidenceWindowHours?: number;
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
 }
@@ -118,11 +121,20 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       </section>
 
       {isProtected && (
-        <GuestPaymentFlow
-          id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
-          reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
-          fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
-        />
+        <>
+          <GuestPaymentFlow
+            id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
+            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
+            fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
+          />
+          {deposit.status !== "RELEASED" && (
+            <ArrivalEvidenceCard
+              depositId={deposit.id} status={deposit.status} checkInAt={deposit.checkInAt}
+              checkedInAt={deposit.checkedInAt} arrivalEvidenceEndsAt={deposit.arrivalEvidenceEndsAt}
+              windowHours={property.arrivalEvidenceWindowHours} initialItems={deposit.arrivalEvidence}
+            />
+          )}
+        </>
       )}
 
       {!isProtected && (
