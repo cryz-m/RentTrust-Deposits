@@ -1,0 +1,57 @@
+import { NextResponse } from "next/server";
+import { prisma } from "@/server/db";
+import { EvidenceValidationError, buildEvidenceStorageKey, canActorAccessDeposit, createPresignedStorageUrl, getEvidenceActor, validateEvidenceUploadInput } from "@/server/storage/presigned-s3";
+
+const TTL_SECONDS = 300;
+
+export async function POST(request: Request) {
+  const actor = getEvidenceActor(request);
+  if (!actor) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+
+  let body: Record<string, unknown>;
+  try {
+    body = (await request.json()) as Record<string, unknown>;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+  }
+
+  try {
+    const validated = validateEvidenceUploadInput(body);
+    const deposit = await prisma.depositRequest.findUnique({
+      where: { id: validated.depositRequestId },
+      select: { id: true, hostId: true, guestId: true, guestEmail: true },
+    });
+    if (!deposit) return NextResponse.json({ error: "Deposit request not found." }, { status: 404 });
+    if (!canActorAccessDeposit(actor, deposit)) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+
+    const claimDisputeId = typeof body.claimDisputeId === "string" ? body.claimDisputeId.trim() || null : null;
+    if (claimDisputeId) {
+      const dispute = await prisma.claimDispute.findFirst({ where: { id: claimDisputeId, depositRequestId: deposit.id }, select: { id: true } });
+      if (!dispute) return NextResponse.json({ error: "Claim dispute not found." }, { status: 404 });
+    }
+
+    const storageKey = buildEvidenceStorageKey(validated);
+    const uploadUrl = createPresignedStorageUrl({ method: "PUT", key: storageKey, expiresInSeconds: TTL_SECONDS });
+    const evidence = await prisma.evidenceFile.create({
+      data: {
+        depositRequestId: deposit.id,
+        claimDisputeId,
+        uploaderId: actor.id,
+        uploaderRole: actor.role,
+        stage: validated.stage,
+        storageKey,
+        originalFilename: typeof body.originalFilename === "string" ? body.originalFilename.trim() || null : null,
+        mimeType: validated.mimeType,
+        sizeBytes: validated.sizeBytes,
+        sha256Hash: validated.sha256Hash,
+        notes: typeof body.notes === "string" ? body.notes.trim() || null : null,
+      },
+      select: { id: true, storageKey: true },
+    });
+
+    return NextResponse.json({ evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl, expiresInSeconds: TTL_SECONDS }, { status: 201 });
+  } catch (error) {
+    if (error instanceof EvidenceValidationError) return NextResponse.json({ error: error.message }, { status: 400 });
+    throw error;
+  }
+}
