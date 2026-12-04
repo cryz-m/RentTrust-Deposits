@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createOtpChallenge, generateOtpCode, verifyOtpChallenge } from "../server/auth/otp.ts";
+import { buildGoogleAuthUrl, isGoogleOAuthConfigured, verifyOAuthState } from "../server/auth/google.ts";
 import { SESSION_COOKIE_NAME, clearSessionCookie, getSessionFromRequest, setSessionCookie, signSessionToken, verifySessionToken } from "../server/auth/session.ts";
 import { getEvidenceActor } from "../server/storage/presigned-s3.ts";
 
@@ -51,4 +52,25 @@ test("generateOtpCode and OTP challenge lifecycle handle success, wrong attempts
     assert.equal(locked.reason, "MAX_ATTEMPTS");
     assert.deepEqual(verifyOtpChallenge(locked.updatedToken!, "guest@example.com", code, now + 1000), { ok: false, reason: "MAX_ATTEMPTS", attemptsRemaining: 0 });
   }
+});
+
+test("Google OAuth URL builder and signed state verification handle valid, mismatched, and expired states", () => {
+  const prev = [process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.NEXT_PUBLIC_APP_URL];
+  process.env.GOOGLE_CLIENT_ID = "replace-with-google-client-id";
+  process.env.GOOGLE_CLIENT_SECRET = "secret-123";
+  assert.equal(isGoogleOAuthConfigured(), false);
+
+  process.env.GOOGLE_CLIENT_ID = "client-123";
+  process.env.NEXT_PUBLIC_APP_URL = "https://app.renttrust.test";
+  assert.equal(isGoogleOAuthConfigured(), true);
+
+  const now = 1_700_000_000_000;
+  const { url, stateToken, nonce } = buildGoogleAuthUrl({ role: "HOST", next: "//evil.example", nowMs: now });
+  const parsed = new URL(url);
+  assert.equal(parsed.origin, "https://accounts.google.com");
+  assert.equal(parsed.searchParams.get("redirect_uri"), "https://app.renttrust.test/api/auth/google/callback");
+  assert.deepEqual(verifyOAuthState(stateToken, nonce, now + 60_000), { nonce, role: "HOST", next: "/dashboard", exp: 1_700_000_600 });
+  assert.equal(verifyOAuthState(stateToken, "wrong-nonce", now + 60_000), null);
+  assert.equal(verifyOAuthState(stateToken, nonce, now + 700_000), null);
+  [process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.NEXT_PUBLIC_APP_URL] = prev;
 });
