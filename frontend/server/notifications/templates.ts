@@ -35,9 +35,9 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
   const amt = `${val(d, "amount", "0")} ${val(d, "currency", "USDC")}`.trim();
   const prop = val(d, "propertyName", locale === "en" ? "your stay" : "tu estadía");
   const slug = val(d, "depositSlug");
-  const depositPath = slug ? `/deposit/${slug}` : "/dashboard";
+  // Guest-facing deposit page lives at /d/[slug] (app/d/[slug]/page.tsx).
+  const depositPath = slug ? `/d/${slug}` : "/dashboard";
   const claimAmt = `${val(d, "claimedAmount", "0")} ${val(d, "currency", "USDC")}`.trim();
-  const guestLinkPath = slug ? `/d/${slug}` : "/dashboard";
   const requester = val(d, "guestName", locale === "en" ? "A guest" : "Un huésped");
   const split = `${val(d, "hostAmount", "0")} / ${val(d, "guestAmount", "0")} ${val(d, "currency", "USDC")}`.trim();
 
@@ -51,7 +51,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
       DISPUTE_RESOLVED: { subject: `Dispute resolved — ${prop}`, heading: "Dispute Resolution Issued", body: `Mediation is complete (Host / Guest split: ${split}). Funds have been settled accordingly.`, cta: "View Resolution", path: depositPath },
       DEPOSIT_RELEASED: { subject: `Deposit released (${amt})`, heading: "Security Deposit Released", body: `Your security deposit of ${amt} for ${prop} has been released back to you.`, cta: "View Receipt", path: depositPath },
       STAY_REQUEST_RECEIVED: { subject: `New stay request — ${prop}`, heading: "New stay request", body: `${requester} requested a stay at ${prop}. Review the dates and approve or decline it.`, cta: "Review request", path: "/dashboard" },
-      STAY_REQUEST_APPROVED: { subject: `Stay request approved — ${prop}`, heading: "Your request was approved", body: `The host approved your stay at ${prop}. Open your link to protect the ${amt} security deposit; it will guide you through the whole stay.`, cta: "Open my stay link", path: guestLinkPath },
+      STAY_REQUEST_APPROVED: { subject: `Stay request approved — ${prop}`, heading: "Your request was approved", body: `The host approved your stay at ${prop}. Open your link to protect the ${amt} security deposit; it will guide you through the whole stay.`, cta: "Open my stay link", path: depositPath },
       STAY_REQUEST_DECLINED: { subject: `Stay request declined — ${prop}`, heading: "Your request was declined", body: `The host could not accept your stay at ${prop}. You can explore other places in the catalog.`, cta: "Explore places", path: "/propiedades" },
     };
     return map[template];
@@ -66,7 +66,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
     DISPUTE_RESOLVED: { subject: `Disputa resuelta — ${prop}`, heading: "Resolución de mediación", body: `La mediación finalizó (distribución Anfitrión / Huésped: ${split}). Los fondos fueron liquidados.`, cta: "Ver resolución", path: depositPath },
     DEPOSIT_RELEASED: { subject: `Depósito liberado (${amt})`, heading: "Depósito de garantía liberado", body: `Tu depósito de ${amt} para ${prop} ha sido liberado exitosamente.`, cta: "Ver comprobante", path: depositPath },
     STAY_REQUEST_RECEIVED: { subject: `Nueva solicitud de estadía — ${prop}`, heading: "Nueva solicitud de estadía", body: `${requester} solicitó una estadía en ${prop}. Revisa las fechas y apruébala o recházala.`, cta: "Revisar solicitud", path: "/dashboard" },
-    STAY_REQUEST_APPROVED: { subject: `Solicitud aprobada — ${prop}`, heading: "Tu solicitud fue aprobada", body: `El anfitrión aprobó tu estadía en ${prop}. Abre tu link para proteger el depósito de ${amt}; te acompaña durante toda la estadía.`, cta: "Abrir mi link de estadía", path: guestLinkPath },
+    STAY_REQUEST_APPROVED: { subject: `Solicitud aprobada — ${prop}`, heading: "Tu solicitud fue aprobada", body: `El anfitrión aprobó tu estadía en ${prop}. Abre tu link para proteger el depósito de ${amt}; te acompaña durante toda la estadía.`, cta: "Abrir mi link de estadía", path: depositPath },
     STAY_REQUEST_DECLINED: { subject: `Solicitud no aceptada — ${prop}`, heading: "Tu solicitud no fue aceptada", body: `El anfitrión no pudo aceptar tu estadía en ${prop}. Puedes explorar otros alojamientos en el catálogo.`, cta: "Explorar alojamientos", path: "/propiedades" },
   };
   return map[template];
