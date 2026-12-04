@@ -67,6 +67,9 @@ export function formatPublicAmount(amount: number, currency: string): string {
   return code === "CRC" ? formatted : `${formatted} USD`;
 }
 
+/** Window event fired when a deposit is created outside the host dashboard list (e.g. approving a stay request). */
+export const DEPOSITS_CHANGED_EVENT = "renttrust:deposits-changed";
+
 export const formatAutoReturnWindow = (hours: number): string => `Devolución automática en ${hours}h post check-out`;
 
 export function validateGuestInfoPayload(raw: unknown): { ok: true; data: GuestInfoInput } | { ok: false; error: string } {

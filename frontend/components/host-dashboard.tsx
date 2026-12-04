@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
   DASHBOARD_TABS,
+  DEPOSITS_CHANGED_EVENT,
   formatCountdown,
   getDepositStatusMeta,
   matchesDashboardTab,
@@ -58,7 +59,7 @@ export function HostDashboard() {
 
   useEffect(() => {
     let active = true;
-    fetch("/api/deposits")
+    const load = () => fetch("/api/deposits")
       .then(async (res) => ({ ok: res.ok, data: (await res.json()) as { deposits?: DepositItem[]; error?: string } }))
       .then(({ ok, data }) => {
         if (!active) return;
@@ -67,8 +68,10 @@ export function HostDashboard() {
       })
       .catch(() => active && setError("Error de conexión al cargar estadías."))
       .finally(() => active && setLoading(false));
+    void load();
+    window.addEventListener(DEPOSITS_CHANGED_EVENT, load);
     const timer = setInterval(() => setNowMs(Date.now()), 60_000);
-    return () => { active = false; clearInterval(timer); };
+    return () => { active = false; clearInterval(timer); window.removeEventListener(DEPOSITS_CHANGED_EVENT, load); };
   }, []);
 
   async function handleRelease(id: string) {

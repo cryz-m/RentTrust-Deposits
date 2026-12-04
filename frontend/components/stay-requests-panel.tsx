@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { DEPOSITS_CHANGED_EVENT } from "@/lib/deposit-ui";
 import type { StayRequestDto } from "@/server/stay-requests/service";
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("es-CR", { day: "numeric", month: "short", timeZone: "UTC" });
@@ -49,6 +50,7 @@ export function StayRequestsPanel() {
         return setError(data.error === "Deposit amount is required." ? "Indica el monto del depósito para aprobar." : "No pudimos actualizar la solicitud. Intenta de nuevo.");
       }
       setRequests((prev) => prev.map((r) => (r.id === data.request!.id ? data.request! : r)));
+      if (action === "approve") window.dispatchEvent(new Event(DEPOSITS_CHANGED_EVENT));
     } catch {
       setError("Error de conexión. Intenta de nuevo.");
     } finally {

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { OtpLoginCard } from "@/components/otp-login-card";
 
@@ -12,6 +13,7 @@ const todayIso = () => {
 };
 
 export function StayRequestForm({ propertyId, propertyName }: { propertyId: string; propertyName: string }) {
+  const router = useRouter();
   const [step, setStep] = useState<"form" | "verify" | "sent">("form");
   const [authEmail, setAuthEmail] = useState<string | null>(null);
   const [form, setForm] = useState({ checkInAt: "", checkoutAt: "", guestName: "", email: "", guestPhone: "", message: "" });
@@ -46,6 +48,7 @@ export function StayRequestForm({ propertyId, propertyName }: { propertyId: stri
         return;
       }
       setStep("sent");
+      router.refresh(); // re-render the server header with the new session
     } catch {
       setError("Error de conexión. Intenta nuevamente.");
       setStep("form");
