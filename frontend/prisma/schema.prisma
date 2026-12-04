@@ -221,6 +221,7 @@ model EvidenceFile {
   sizeBytes        Int
   sha256Hash       String
   notes            String?
+  verifiedAt       DateTime?
   createdAt        DateTime      @default(now())
 
   depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)

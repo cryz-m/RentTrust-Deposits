@@ -115,10 +115,10 @@ export function createInMemoryE2EStore() {
         evidence.set(row.id, row);
         return row;
       },
-      findMany: async ({ where }: { where: { id: { in: string[] }; depositRequestId: string } }) =>
-        [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id)).map((e) => ({ id: e.id })),
-      updateMany: async ({ where, data }: { where: { id: { in: string[] }; depositRequestId: string }; data: Record<string, unknown> }) => {
-        const matched = [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id));
+      findMany: async ({ where }: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt?: { not: null } } }) =>
+        [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id) && (!where.verifiedAt || e.verifiedAt != null)).map((e) => ({ id: e.id })),
+      updateMany: async ({ where, data }: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt?: { not: null } }; data: Record<string, unknown> }) => {
+        const matched = [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id) && (!where.verifiedAt || e.verifiedAt != null));
         matched.forEach((e) => Object.assign(e, data));
         return { count: matched.length };
       },

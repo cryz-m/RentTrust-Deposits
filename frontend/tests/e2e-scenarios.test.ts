@@ -75,7 +75,7 @@ test("Scenario 2: Fund -> Expired reviewDeadlineAt -> runAutoReleaseCron auto-re
 
 test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLVED_SPLIT", async () => {
   const { store, deps, depositId } = await setupFundedDeposit(400);
-  const ev = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k1", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "abc" } });
+  const ev = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k1", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "abc", verifiedAt: new Date() } });
 
   const proposed = await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "DAMAGE", claimedAmount: 120, reason: "Broken lamp", evidenceFileIds: [ev.id] }, { db: store });
   assert.equal((proposed.deposit as { status: string }).status, "CLAIM_PROPOSED");
@@ -90,8 +90,8 @@ test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLV
 
 test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves split", async () => {
   const { store, deps, depositId } = await setupFundedDeposit(500);
-  const hostEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k2", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "def" } });
-  const guestEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "guest_1", uploaderRole: "GUEST", stage: "DISPUTE_RESPONSE", storageKey: "k3", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "ghi" } });
+  const hostEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k2", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "def", verifiedAt: new Date() } });
+  const guestEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "guest_1", uploaderRole: "GUEST", stage: "DISPUTE_RESPONSE", storageKey: "k3", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "ghi", verifiedAt: new Date() } });
 
   await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "KEYS", claimedAmount: 200, reason: "Lost smart key", evidenceFileIds: [hostEv.id] }, { db: store });
   const disputed = await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "DISPUTE", note: "Key was left in lockbox", evidenceFileIds: [guestEv.id] }, deps);

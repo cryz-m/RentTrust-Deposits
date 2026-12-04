@@ -22,7 +22,7 @@ export interface ClaimResponseDeps {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null> };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
-    evidenceFile: { updateMany(args: { where: { id: { in: string[] }; depositRequestId: string }; data: { claimDisputeId: string } }): Promise<{ count: number }> };
+    evidenceFile: { updateMany(args: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt: { not: null } }; data: { claimDisputeId: string } }): Promise<{ count: number }> };
   };
   trustlessWork?: Pick<TrustlessWorkClient, "resolveDispute" | "startDispute" | "disputeResolverAddress">;
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
@@ -82,7 +82,7 @@ export async function respondToPartialClaim(
   if (!canTransitionDepositStatus(deposit.status, "DISPUTE_OPEN")) throw new EscrowServiceError(`Cannot open dispute in status ${deposit.status}.`, 409);
 
   const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
-  if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, data: { claimDisputeId: claim.id } });
+  if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, data: { claimDisputeId: claim.id } });
   const guestSigner = deposit.guest?.stellarPublicKey ?? escrow.serviceProviderAddress ?? (deposit.guest ? await ensureWallet(deposit.guest.id, deposit.guest.email) : escrow.approverAddress);
   const disputed = await tw.startDispute({ depositId: deposit.id, contractId: escrow.contractId, signer: guestSigner, evidence: trimmedNote });
   if (disputed.unsignedTransaction) {

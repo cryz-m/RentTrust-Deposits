@@ -20,7 +20,7 @@ export interface ClaimDb {
     update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<DepositRow>;
   };
   evidenceFile: {
-    findMany(args: { where: { id: { in: string[] }; depositRequestId: string }; select: { id: boolean } }): Promise<Array<{ id: string }>>;
+    findMany(args: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt: { not: null } }; select: { id: boolean } }): Promise<Array<{ id: string }>>;
     updateMany(args: { where: { id: { in: string[] }; depositRequestId: string }; data: { claimDisputeId: string } }): Promise<{ count: number }>;
   };
   claimDispute: { create(args: { data: Record<string, unknown> }): Promise<ClaimRow> };
@@ -47,8 +47,8 @@ export async function proposePartialClaim(
 
     const depositAmount = Number(deposit.amount);
     if (claimedAmount > depositAmount) throw new EscrowServiceError("Claimed amount cannot exceed deposit amount.", 400);
-    const matched = await db.evidenceFile.findMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, select: { id: true } });
-    if (matched.length !== ids.length) throw new EscrowServiceError("One or more evidence files were not found for this deposit.", 400);
+    const matched = await db.evidenceFile.findMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, select: { id: true } });
+    if (matched.length !== ids.length) throw new EscrowServiceError("One or more evidence files were not found or not verified for this deposit.", 400);
 
     const guestRefundAmount = Number((depositAmount - claimedAmount).toFixed(6));
     const claim = await db.claimDispute.create({

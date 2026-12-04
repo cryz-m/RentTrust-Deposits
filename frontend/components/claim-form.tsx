@@ -3,16 +3,12 @@
 import Link from "next/link";
 import { useEffect, useState, type ChangeEvent, type FormEvent } from "react";
 import type { ClaimCategory } from "@/server/deposits/claim";
+import { uploadEvidenceFile } from "@/lib/evidence-upload";
 
 const CATEGORIES: ReadonlyArray<{ id: ClaimCategory; label: string }> = [
   { id: "DAMAGE", label: "Daño" }, { id: "EXTRA_CONSUMPTION", label: "Consumo extra" }, { id: "KEYS", label: "Llaves" }, { id: "OTHER", label: "Otro" },
 ];
 const INPUT = "mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
-
-async function sha256Hex(file: File): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
-}
 
 export function ClaimForm({ depositId }: { depositId: string }) {
   const [category, setCategory] = useState<ClaimCategory>("DAMAGE");
@@ -41,15 +37,9 @@ export function ClaimForm({ depositId }: { depositId: string }) {
     if (!file) return;
     setUploading(true); setError(null);
     try {
-      const sha256Hash = await sha256Hex(file);
-      const res = await fetch("/api/evidence/upload-url", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ depositRequestId: depositId, stage: "CHECKOUT_CLAIM", mimeType: file.type, sizeBytes: file.size, sha256Hash, originalFilename: file.name }),
-      });
-      const data = (await res.json()) as { evidenceId?: string; uploadUrl?: string; error?: string };
-      if (!res.ok || !data.evidenceId) return setError(data.error ?? "No pudimos registrar la evidencia.");
-      if (data.uploadUrl) await fetch(data.uploadUrl, { method: "PUT", headers: { "Content-Type": file.type }, body: file }).catch(() => null);
-      setFiles((prev) => [...prev, { id: data.evidenceId!, name: file.name }]);
+      const uploaded = await uploadEvidenceFile(file, { depositRequestId: depositId, stage: "CHECKOUT_CLAIM" });
+      if (!uploaded.ok) return setError(uploaded.error);
+      setFiles((prev) => [...prev, { id: uploaded.evidenceId, name: file.name }]);
     } catch { setError("Error al subir el archivo de evidencia."); } finally { setUploading(false); e.target.value = ""; }
   }
 

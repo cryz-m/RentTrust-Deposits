@@ -7,11 +7,12 @@ import { EscrowServiceError } from "../server/deposits/escrow.ts";
 function createHarness(status: DepositStatus = "CHECKOUT_REVIEW") {
   const deposit = { id: "dep_1", hostId: "host_1", amount: "200.000000", currency: "USDC", status };
   const linked: string[] = [];
+  const unverified = new Set(["ev_unverified"]);
   const audits: Array<Record<string, unknown>> = [];
   const db: ClaimDb = {
     depositRequest: { findUnique: async () => deposit, update: async ({ data }) => Object.assign(deposit, data) },
     evidenceFile: {
-      findMany: async ({ where }) => where.id.in.map((id) => ({ id })),
+      findMany: async ({ where }) => where.id.in.filter((id) => !(where.verifiedAt && unverified.has(id))).map((id) => ({ id })),
       updateMany: async ({ where }) => { linked.push(...where.id.in); return { count: where.id.in.length }; },
     },
     claimDispute: {
@@ -38,4 +39,12 @@ test("proposePartialClaim creates CLAIM_PROPOSED, links evidence, and pauses aut
   assert.deepEqual(linked, ["ev_1", "ev_2"]);
   assert.deepEqual(res.breakdown, { depositAmount: 200, claimedAmount: 65, guestRefundAmount: 135 });
   assert.equal(audits[0].eventType, "CLAIM_PROPOSED");
+});
+
+test("proposePartialClaim rejects evidence whose stored object was never verified", async () => {
+  const { db } = createHarness();
+  await assert.rejects(
+    () => proposePartialClaim({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST", category: "DAMAGE", claimedAmount: 50, reason: "Broken lamp", evidenceFileIds: ["ev_1", "ev_unverified"] }, { db }),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 400 && /not verified/.test(e.message),
+  );
 });
