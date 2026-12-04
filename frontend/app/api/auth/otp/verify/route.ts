@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     select: { id: true, email: true, name: true, role: true, stellarPublicKey: true, emailVerifiedAt: true },
   });
 
-  const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email);
+  const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email, { onboarding: "best-effort" });
   const response = NextResponse.json({ user: { ...user, stellarPublicKey } });
   setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
   clearOtpChallengeCookie(response);

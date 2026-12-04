@@ -29,7 +29,7 @@ export async function GET(request: Request) {
       create: { email: profile.email, name: profile.name, role: verifiedState.role, emailVerifiedAt: new Date() },
       select: { id: true, email: true, role: true, stellarPublicKey: true },
     });
-    const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email);
+    const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email, { onboarding: "best-effort" });
     const response = NextResponse.redirect(new URL(verifiedState.next, request.url));
     setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
     appendCookieHeader(response, OAUTH_STATE_COOKIE_NAME, "", 0);
