@@ -9,8 +9,9 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 export default async function LoginPage({ searchParams }: { searchParams: Promise<{ next?: string; error?: string; role?: string }> }) {
   const params = await searchParams;
-  const defaultRole: LoginRole = params.role === "HOST" ? "HOST" : "GUEST";
+  const role: LoginRole = params.role === "HOST" ? "HOST" : "GUEST";
   const nextPath = params.next && params.next.startsWith("/") && !params.next.startsWith("//") ? params.next : "/dashboard";
+  const switchRoleHref = `/login?${new URLSearchParams({ role: role === "HOST" ? "GUEST" : "HOST", next: nextPath }).toString()}`;
   const initialError = params.error ? (ERROR_MESSAGES[params.error] ?? "Ocurrió un error al iniciar sesión.") : null;
 
   return (
@@ -23,7 +24,13 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
         </div>
         <Link href="/" className="text-sm font-medium text-slate-600 hover:text-slate-900">Volver</Link>
       </div>
-      <OtpLoginCard showRoleSelector defaultRole={defaultRole} nextPath={nextPath} initialError={initialError} />
+      <OtpLoginCard key={role} role={role} nextPath={nextPath} initialError={initialError} />
+      <p className="mt-4 text-center text-sm text-slate-600">
+        {role === "HOST" ? "¿Vas a hospedarte?" : "¿Administrás un alojamiento?"}{" "}
+        <Link href={switchRoleHref} className="font-semibold text-emerald-700 hover:text-emerald-800">
+          {role === "HOST" ? "Ingresá como huésped" : "Ingresá como anfitrión"}
+        </Link>
+      </p>
     </main>
   );
 }
