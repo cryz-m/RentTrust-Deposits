@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrivalEvidenceCard, type ArrivalEvidenceItem } from "@/components/arrival-evidence-card";
+import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
@@ -12,6 +13,8 @@ interface PublicDepositData {
   checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
   reviewDeadlineAt?: string | null;
   arrivalEvidence?: ArrivalEvidenceItem[];
+  latestClaim?: { id: string; claimedAmount: number; reason: string; createdAt: string } | null;
+  evidenceSummary?: { total: number; byStage: Record<string, number> };
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
   property: {
     name: string; address: string | null; reviewWindowHours: number; arrivalEvidenceWindowHours?: number;
@@ -84,6 +87,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const meta = property.metadata;
   const statusMeta = getDepositStatusMeta(deposit.status);
   const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"].includes(deposit.status);
+  const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN", "RESOLVED_SPLIT"].includes(deposit.status);
   const fields = [
     ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
     ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
@@ -137,7 +141,15 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         </>
       )}
 
-      {!isProtected && (
+      {deposit.status === "CLAIM_PROPOSED" && deposit.latestClaim && (
+        <GuestClaimResponseCard
+          depositId={deposit.id} depositAmount={deposit.amount} currency={deposit.currency}
+          claim={deposit.latestClaim} hostEvidenceCount={deposit.evidenceSummary?.byStage?.CHECKOUT_CLAIM ?? 0}
+          onResolved={(nextStatus) => setDeposit((prev) => (prev ? { ...prev, status: nextStatus } : prev))}
+        />
+      )}
+
+      {!isPostOnboarding && (
       <div className="grid grid-cols-3 gap-2 text-center text-xs font-semibold">
         {([[1, "1. Tus datos"], [2, "2. Verificación"], [3, "3. Depósito"]] as const).map(([idx, label]) => (
           <div key={idx} className={`rounded-xl px-2 py-2 ${step === idx ? "bg-emerald-600 text-white" : step > idx ? "bg-emerald-100 text-emerald-800" : "border border-slate-200 bg-white text-slate-500"}`}>{label}</div>
@@ -145,7 +157,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       </div>
       )}
 
-      {!isProtected && step === 1 && (
+      {!isPostOnboarding && step === 1 && (
         <form onSubmit={handleSubmitInfo} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
           <h2 className="text-base font-bold text-slate-900">Confirma tus datos de huésped</h2>
           {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>}
@@ -164,14 +176,14 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         </form>
       )}
 
-      {!isProtected && step === 2 && (
+      {!isPostOnboarding && step === 2 && (
         <div className="space-y-3">
           <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para proteger tu depósito</p>
           <OtpLoginCard defaultRole="GUEST" nextPath={`/d/${slug}`} onAuthenticated={(user) => { setAuthUser(user); setStep(3); }} />
         </div>
       )}
 
-      {!isProtected && step === 3 && (
+      {!isPostOnboarding && step === 3 && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
             Sesión verificada como <span className="font-semibold">{authUser?.email ?? guestEmail}</span>.
