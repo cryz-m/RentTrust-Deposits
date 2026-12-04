@@ -1,0 +1,23 @@
+# Non-Custodial Payment Rails Architecture
+
+RentTrust abstracts fiat-to-USDC on-ramps and off-ramps behind `PaymentRailProvider` (`frontend/server/payments/rail-provider.ts`) so the platform never takes custody of guest or host fiat funds.
+
+## Regulated Provider Integration Model
+
+1. **On-Ramp (Fiat -> Guest Stellar USDC)**:
+   - **Costa Rica (SINPE / Local Banks)**: Regulated Stellar Anchors implementing **SEP-24** (interactive) or **SEP-6** (programmatic) collect local CRC/USD via SINPE and mint/deliver Testnet or Mainnet USDC directly to `guestPublicKey`.
+   - **Global Cards (Visa / Mastercard)**: Providers such as **MoonPay** or **Ramp Network** process card authorization under their own KYC/AML and PCI-DSS scope, delivering USDC straight to the guest's embedded Stellar wallet before `fundDepositEscrow` locks funds into Trustless Work.
+2. **Off-Ramp (Stellar USDC -> Fiat Payout)**:
+   - After escrow release or dispute resolution, `initiatePayout` delegates USDC-to-fiat settlement to the configured anchor or card payout rail toward the beneficiary's bank or SINPE account.
+3. **Testnet Simulation**:
+   - `TestnetMockRailProvider` models 0% SINPE fees and 2.9% + $0.30 card fees with deterministic intent IDs, simulated Testnet USDC delivery, and simulated off-ramp settlement.
+
+## Fee Absorption Policies (`FeeAbsorptionPolicy`)
+
+| Policy | Guest Charged | Host Fee | Net USDC to Escrow |
+| --- | --- | --- | --- |
+| `HOST_ABSORBS` | `grossAmount` | `feeAmount` | `grossAmount` |
+| `GUEST_PAYS` | `grossAmount + feeAmount` | `0` | `grossAmount` |
+| `PLATFORM_ABSORBS` | `grossAmount` | `0` | `grossAmount` |
+
+- `POST /api/payments/intent` authenticates the caller via `getSessionFromRequest`, validates deposit participation, and returns `{ intent, feeEstimate }`.
