@@ -1,20 +1,20 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { trustlessWork, type TrustlessWorkClient } from "../../lib/trustless-work.ts";
+import { computeEscrowFees } from "../../lib/escrow-fees.ts";
+import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
-import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
-import { ensureUserEmbeddedWallet, signUserTransactionXdr } from "../wallet/embedded-wallet.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
 
 type Party = { id: string; email: string; stellarPublicKey: string | null };
-type EscrowData = {
+export type EscrowData = {
   id: string; depositRequestId: string; contractId: string; approverAddress: string;
   serviceProviderAddress: string; releaseSignerAddress: string; releaseTxHash: string | null;
   releasedToGuestAmount: unknown; resolvedAt: Date | null; [key: string]: unknown;
 };
-type DepositData = {
-  id: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown;
+export type DepositData = {
+  id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown;
   status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
 };
 
@@ -23,29 +23,40 @@ export interface ReleaseDepositInput {
   reason?: string; isAutoRelease?: boolean; paymentMethod?: PaymentMethod;
 }
 
-export interface ReleaseDepositDeps {
+export interface ReleaseDepositDeps extends EscrowTxDeps {
   db?: {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true } }): Promise<DepositData | null> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
   };
-  trustlessWork?: Pick<TrustlessWorkClient, "approveMilestone" | "releaseFunds">;
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
-  ensureWallet?: (userId: string, email: string) => Promise<string>;
-  signXdr?: (userId: string, xdr: string) => Promise<{ signedXdr: string; publicKey: string }>;
-  wrapFeeBump?: typeof wrapFeeBumpTransaction;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
 }
 
-async function signAndSponsor(
-  tx: { unsignedTransaction?: string; txHash?: string },
-  signerUserId: string,
-  signXdr: NonNullable<ReleaseDepositDeps["signXdr"]>,
-  wrapFeeBump: NonNullable<ReleaseDepositDeps["wrapFeeBump"]>,
+/**
+ * Host approves the milestone, the platform release signer releases the escrow to the guest.
+ * The guest receives the escrow amount net of on-chain fees; DB and payout use that net amount.
+ */
+export async function releaseEscrowToGuest(
+  deposit: DepositData & { escrowRecord: EscrowData },
+  opts: { paymentMethod: PaymentMethod; tx: ResolvedEscrowTxDeps; rail: Pick<PaymentRailProvider, "initiatePayout"> },
 ) {
-  if (!tx.unsignedTransaction) return tx.txHash ?? null;
-  const signed = await signXdr(signerUserId, tx.unsignedTransaction);
-  const feeBump = await wrapFeeBump({ innerXdr: signed.signedXdr });
-  return tx.txHash ?? feeBump.txHash;
+  const { tx, rail } = opts;
+  const escrow = deposit.escrowRecord;
+  const tw = tx.trustlessWork;
+  const approverAddress = await tx.ensureWallet(deposit.host.id, deposit.host.email);
+  const approved = await tw.approveMilestone({ depositId: deposit.id, contractId: escrow.contractId, approver: approverAddress, milestoneIndex: 0 });
+  const { txHash: approveTxHash } = await executeEscrowTx({ depositId: deposit.id, operation: "approveMilestone", tx: approved, signer: { kind: "user", userId: deposit.host.id } }, tx);
+
+  const released = await tw.releaseFunds({ depositId: deposit.id, contractId: escrow.contractId, releaseSigner: tx.platformPublicKey("releaseSigner") });
+  const { txHash: releaseTxHash } = await executeEscrowTx({ depositId: deposit.id, operation: "releaseFunds", tx: released, signer: { kind: "platform", role: "releaseSigner" } }, tx);
+
+  const fees = computeEscrowFees(Number(deposit.amount), tw.platformFeePercent);
+  const guestPublicKey = escrow.serviceProviderAddress;
+  const payout = await rail.initiatePayout({
+    depositRequestId: deposit.id, amountUsd: fees.net, method: opts.paymentMethod,
+    destinationPublicKey: guestPublicKey, beneficiaryReference: deposit.guest?.email ?? deposit.guestEmail,
+  });
+  return { approveTxHash, releaseTxHash, payout, fees };
 }
 
 export async function approveAndReleaseDeposit(
@@ -63,32 +74,15 @@ export async function approveAndReleaseDeposit(
     throw new EscrowServiceError(`Cannot release deposit in status ${deposit.status}.`, 409);
   }
 
-  const tw = deps?.trustlessWork ?? trustlessWork;
+  const tx = resolveEscrowTxDeps(deps);
   const rail = deps?.paymentRail ?? getPaymentRailProvider();
-  const ensureWallet = deps?.ensureWallet ?? ((uid: string, email: string) => ensureUserEmbeddedWallet(uid, email));
-  const signXdr = deps?.signXdr ?? ((uid: string, xdr: string) => signUserTransactionXdr(uid, xdr));
-  const wrapFeeBump = deps?.wrapFeeBump ?? wrapFeeBumpTransaction;
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
-
   const escrow = deposit.escrowRecord;
-  const approverAddress = escrow.approverAddress || deposit.host.stellarPublicKey || (await ensureWallet(deposit.host.id, deposit.host.email));
-  const releaseSignerAddress = escrow.releaseSignerAddress || approverAddress;
-  const guestPublicKey = deposit.guest?.stellarPublicKey ?? escrow.serviceProviderAddress ?? (deposit.guest ? await ensureWallet(deposit.guest.id, deposit.guest.email) : "");
-
-  const approved = await tw.approveMilestone({ depositId: deposit.id, contractId: escrow.contractId, signer: approverAddress, milestoneIndex: 0 });
-  const approveTxHash = await signAndSponsor(approved, deposit.host.id, signXdr, wrapFeeBump);
-
-  const released = await tw.releaseFunds({ depositId: deposit.id, contractId: escrow.contractId, signer: releaseSignerAddress });
-  const releaseTxHash = await signAndSponsor(released, deposit.host.id, signXdr, wrapFeeBump);
-
-  const payout = await rail.initiatePayout({
-    depositRequestId: deposit.id, amountUsd: Number(deposit.amount), method: paymentMethod,
-    destinationPublicKey: guestPublicKey, beneficiaryReference: deposit.guest?.email ?? deposit.guestEmail,
-  });
+  const { approveTxHash, releaseTxHash, payout, fees } = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail });
 
   const updatedEscrow = await db.escrowRecord.update({
     where: { id: escrow.id },
-    data: { releaseTxHash, releasedToGuestAmount: deposit.amount, resolvedAt: new Date() },
+    data: { releaseTxHash, releasedToGuestAmount: fees.net, feesWithheldAmount: fees.platformFee + fees.trustlessWorkFee, resolvedAt: new Date() },
   });
 
   const updatedDeposit = await transitionStatus({
@@ -97,12 +91,12 @@ export async function approveAndReleaseDeposit(
     actorId: isAutoRelease ? undefined : actorId,
     actorRole: isAutoRelease ? undefined : actorRole,
     eventType: isAutoRelease ? "AUTO_RELEASED_TIMEOUT" : "DEPOSIT_RELEASED",
-    metadata: { contractId: escrow.contractId, approveTxHash, releaseTxHash, payoutId: payout.payoutId, reason: reason ?? null },
+    metadata: { contractId: escrow.contractId, approveTxHash, releaseTxHash, payoutId: payout.payoutId, reason: reason ?? null, fees },
   });
 
   const guestTo = deposit.guest?.email ?? deposit.guestEmail;
   if (guestTo) {
-    void sendTransactionalNotification({ to: guestTo, template: "DEPOSIT_RELEASED", depositRequestId: deposit.id, data: { amount: String(deposit.amount) } }).catch(() => {});
+    void sendTransactionalNotification({ to: guestTo, template: "DEPOSIT_RELEASED", depositRequestId: deposit.id, data: { amount: String(fees.net), depositSlug: deposit.publicSlug, receipt: buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: 0, currency: deposit.currency, platformFeePercent: fees.platformFeePercent }).summaryText } }).catch(() => {});
   }
-  return { deposit: updatedDeposit, escrow: updatedEscrow, releaseTxHash, payout };
+  return { deposit: updatedDeposit, escrow: updatedEscrow, releaseTxHash, payout, fees };
 }

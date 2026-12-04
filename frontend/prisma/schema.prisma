@@ -196,6 +196,7 @@ model EscrowRecord {
   fundedAmount           Decimal       @default(0) @db.Decimal(18, 6)
   releasedToGuestAmount  Decimal       @default(0) @db.Decimal(18, 6)
   releasedToHostAmount   Decimal       @default(0) @db.Decimal(18, 6)
+  feesWithheldAmount     Decimal       @default(0) @db.Decimal(18, 6)
   deployTxHash           String?
   fundTxHash             String?
   releaseTxHash          String?

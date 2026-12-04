@@ -48,3 +48,18 @@ test("fundDepositEscrow rejects funding when TERMS_ACCEPTED audit event is missi
     (err: unknown) => err instanceof EscrowServiceError && err.status === 400 && err.message === "Guest must accept terms before funding",
   );
 });
+
+test("buildFiscalReceiptBreakdown with fees lists platform and network fees and the net amounts", () => {
+  const r = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 75, currency: "USDC", platformFeePercent: 1 });
+  assert.equal(r.platformFee, 2.5);
+  assert.equal(r.networkFee, 0.75);
+  // 246.75 net, 30% retained.
+  assert.equal(r.retainedNetAmount, 74.025);
+  assert.equal(r.refundedNetAmount, 172.725);
+  assert.match(r.summaryText, /Comisión de plataforma \(1%\)/);
+  assert.match(r.summaryText, /Trustless Work \(0\.3%\)/);
+  assert.match(r.summaryText, /Neto recibido por el alojamiento/);
+
+  const noFees = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 0, currency: "USDC" });
+  assert.doesNotMatch(noFees.summaryText, /Comisión/);
+});

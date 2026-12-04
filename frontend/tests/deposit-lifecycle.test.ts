@@ -3,16 +3,17 @@ import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { cancelDepositBeforeCheckIn, extendDepositDates, type LifecycleDeps } from "../server/deposits/lifecycle.ts";
+import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
 function createHarness(status: DepositStatus = "FUNDED", withEscrow = true) {
   const auditEvents: Array<Record<string, unknown>> = [];
-  const twCalls: string[] = [];
+  const tw = createEscrowTestDeps({ platformFeePercent: 1 });
   const currentCheckout = new Date(Date.now() + 2 * 86_400_000);
   const escrowRecord = withEscrow
-    ? { id: "esc_1", depositRequestId: "dep_1", contractId: "C_ESCROW_1", approverAddress: "GHOST_KEY", serviceProviderAddress: "GGUEST_KEY", releaseSignerAddress: "GHOST_KEY", releaseTxHash: null as string | null, releasedToGuestAmount: "0" as unknown, resolvedAt: null as Date | null }
+    ? { id: "esc_1", depositRequestId: "dep_1", contractId: "C_ESCROW_1", approverAddress: tw.userKey("host_1").publicKey(), serviceProviderAddress: tw.userKey("guest_1").publicKey(), releaseSignerAddress: tw.platform.releaseSigner.publicKey(), releaseTxHash: null as string | null, releasedToGuestAmount: "0" as unknown, resolvedAt: null as Date | null }
     : null;
   const deposit = {
-    id: "dep_1", hostId: "host_1", guestId: "guest_1", guestEmail: "guest@example.com", amount: "300.000000", status,
+    id: "dep_1", publicSlug: "villa-azul", currency: "USDC", hostId: "host_1", guestId: "guest_1", guestEmail: "guest@example.com", amount: "300.000000", status,
     checkoutAt: currentCheckout, reviewDeadlineAt: null as Date | null, property: { reviewWindowHours: 48 },
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: "GHOST_KEY" },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: "GGUEST_KEY" }, escrowRecord,
@@ -23,35 +24,34 @@ function createHarness(status: DepositStatus = "FUNDED", withEscrow = true) {
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord!, data) },
       auditEvent: { create: async ({ data }) => { auditEvents.push(data); return data; } },
     },
-    trustlessWork: {
-      approveMilestone: async () => { twCalls.push("approveMilestone"); return { mode: "simulated", contractId: "C_ESCROW_1", unsignedTransaction: "YXBwcm92ZQ==", txHash: "tx_approve" }; },
-      releaseFunds: async () => { twCalls.push("releaseFunds"); return { mode: "simulated", contractId: "C_ESCROW_1", unsignedTransaction: "cmVsZWFzZQ==", txHash: "tx_release" }; },
-    },
+    ...tw.deps,
     paymentRail: {
       initiatePayout: async (input) => ({ payoutId: "payout_1", depositRequestId: input.depositRequestId, method: input.method, status: "COMPLETED", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref_1", mode: "simulated" }),
     },
-    signXdr: async (_userId, xdr) => ({ signedXdr: `${xdr}_signed`, publicKey: "GHOST_KEY" }),
-    wrapFeeBump: async ({ innerXdr }) => ({ feeBumpXdr: innerXdr, txHash: "tx_feebump", sponsorPublicKey: "GSPONSOR", maxFeeStroops: 100_000, mode: "simulated" }),
     transitionStatus: async (input) => { auditEvents.push(input as unknown as Record<string, unknown>); deposit.status = input.toStatus; return { ...deposit }; },
   };
-  return { deps, deposit, auditEvents, twCalls, currentCheckout };
+  return { deps, deposit, auditEvents, tw, currentCheckout };
 }
 
 test("cancelDepositBeforeCheckIn refunds escrow when FUNDED and transitions to CANCELLED", async () => {
-  const { deps, auditEvents, twCalls } = createHarness("FUNDED", true);
+  const { deps, auditEvents, tw } = createHarness("FUNDED", true);
   const res = await cancelDepositBeforeCheckIn({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST", reason: "Trip cancelled" }, deps);
-  assert.deepEqual(twCalls, ["approveMilestone", "releaseFunds"]);
-  assert.equal(res.releaseTxHash, "tx_release");
-  assert.equal(res.escrow?.releasedToGuestAmount, "300.000000");
+  assert.deepEqual(tw.sent.map((t) => [t.operation, t.source]), [
+    ["approveMilestone", tw.userKey("host_1").publicKey()],
+    ["releaseFunds", tw.platform.releaseSigner.publicKey()],
+  ]);
+  assert.match(String(res.releaseTxHash), /^[a-f0-9]{64}$/);
+  // 300 gross - 1% (3) - 0.3% (0.9) = 296.1 refunded net.
+  assert.equal(res.escrow?.releasedToGuestAmount, 296.1);
   assert.ok(res.escrow?.resolvedAt instanceof Date);
   assert.equal(auditEvents[0].toStatus, "CANCELLED");
   assert.equal(auditEvents[0].eventType, "DEPOSIT_CANCELLED");
 });
 
 test("cancelDepositBeforeCheckIn cancels PENDING_FUND without escrow calls", async () => {
-  const { deps, auditEvents, twCalls } = createHarness("PENDING_FUND", false);
+  const { deps, auditEvents, tw } = createHarness("PENDING_FUND", false);
   const res = await cancelDepositBeforeCheckIn({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deps);
-  assert.deepEqual(twCalls, []);
+  assert.deepEqual(tw.calls, []);
   assert.equal(res.releaseTxHash, null);
   assert.equal(auditEvents[0].toStatus, "CANCELLED");
 });

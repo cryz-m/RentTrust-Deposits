@@ -1,0 +1,59 @@
+import { splitDistributable } from "../../lib/escrow-fees.ts";
+import type { Distribution } from "../../lib/trustless-work.ts";
+import { executeEscrowTx, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
+
+type Party = { id: string; email: string };
+
+/**
+ * Splits a funded escrow between host and guest on-chain.
+ * 1. Opens the dispute (signed by `opener`) unless it is already open — resolve requires it.
+ * 2. Reads the live escrow balance; v1 distributions must total the balance net of fees.
+ * 3. Resolves with a `{ address, amount }[]` array signed by the platform dispute resolver.
+ */
+export async function resolveEscrowSplit(
+  input: {
+    depositId: string;
+    contractId: string;
+    depositGross: number;
+    hostGross: number;
+    host: Party;
+    guest: Party;
+    alreadyDisputed: boolean;
+    opener: Party;
+  },
+  tx: ResolvedEscrowTxDeps,
+) {
+  const tw = tx.trustlessWork;
+  let disputeTxHash: string | null = null;
+  if (!input.alreadyDisputed) {
+    const openerAddress = await tx.ensureWallet(input.opener.id, input.opener.email);
+    const disputed = await tw.startDispute({ depositId: input.depositId, contractId: input.contractId, signer: openerAddress });
+    disputeTxHash = (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: disputed, signer: { kind: "user", userId: input.opener.id } }, tx)).txHash;
+  }
+
+  const state = await tw.getEscrow({ depositId: input.depositId, contractId: input.contractId });
+  const balance = state.balance ?? input.depositGross;
+  if (!(balance > 0)) throw new Error(`Escrow ${input.contractId} has no balance to distribute.`);
+  const split = splitDistributable({ balance, platformFeePercent: tw.platformFeePercent, hostGross: input.hostGross, depositGross: input.depositGross });
+
+  const hostAddress = await tx.ensureWallet(input.host.id, input.host.email);
+  const guestAddress = await tx.ensureWallet(input.guest.id, input.guest.email);
+  // The API rejects zero amounts, so a party with nothing to receive is left out.
+  const distributions: Distribution[] = [
+    { address: hostAddress, amount: split.hostNet },
+    { address: guestAddress, amount: split.guestNet },
+  ].filter((d) => d.amount > 0);
+
+  const resolved = await tw.resolveDispute({ depositId: input.depositId, contractId: input.contractId, disputeResolver: tx.platformPublicKey("disputeResolver"), distributions });
+  const { txHash: resolveTxHash } = await executeEscrowTx({ depositId: input.depositId, operation: "resolveDispute", tx: resolved, signer: { kind: "platform", role: "disputeResolver" } }, tx);
+
+  return {
+    disputeTxHash,
+    resolveTxHash,
+    hostAddress,
+    guestAddress,
+    hostNet: split.hostNet,
+    guestNet: split.guestNet,
+    feesWithheld: Math.round((balance - split.distributable) * 1e6) / 1e6,
+  };
+}

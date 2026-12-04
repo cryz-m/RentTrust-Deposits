@@ -1,38 +1,37 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { trustlessWork, type TrustlessWorkClient } from "../../lib/trustless-work.ts";
+import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
-import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
-import { ensureUserEmbeddedWallet, signUserTransactionXdr } from "../wallet/embedded-wallet.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { resolveEscrowSplit } from "./escrow-split.ts";
+import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
 
 export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
-type DepositData = { id: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
+type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
   depositRequestId: string; actorId: string; actorEmail?: string | null; actorRole: EscrowActorRole;
   action: ClaimResponseAction; note?: string; evidenceFileIds?: string[]; paymentMethod?: PaymentMethod;
 }
 
-export interface ClaimResponseDeps {
+export interface ClaimResponseDeps extends EscrowTxDeps {
   db?: {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null> };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
     evidenceFile: { updateMany(args: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt: { not: null } }; data: { claimDisputeId: string } }): Promise<{ count: number }> };
   };
-  trustlessWork?: Pick<TrustlessWorkClient, "resolveDispute" | "startDispute" | "disputeResolverAddress">;
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
-  ensureWallet?: (userId: string, email: string) => Promise<string>;
-  signXdr?: (userId: string, xdr: string) => Promise<{ signedXdr: string; publicKey: string }>;
-  wrapFeeBump?: typeof wrapFeeBumpTransaction;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
+  notify?: typeof sendTransactionalNotification;
 }
 
-export const getGuestClaimDeadline = (createdAt: Date | string, hours = 48) => new Date(new Date(createdAt).getTime() + hours * 3_600_000);
+/** The guest has this long to accept or dispute a claim before it escalates to mediation. */
+export const GUEST_CLAIM_RESPONSE_HOURS = 48;
+export const getGuestClaimDeadline = (createdAt: Date | string, hours = GUEST_CLAIM_RESPONSE_HOURS) => new Date(new Date(createdAt).getTime() + hours * 3_600_000);
 
 export async function respondToPartialClaim(
   { depositRequestId, actorId, actorEmail, actorRole, action, note, evidenceFileIds = [], paymentMethod = "SINPE" }: RespondToClaimInput,
@@ -50,30 +49,35 @@ export async function respondToPartialClaim(
   const claim = deposit.claimsDisputes[0];
   if (!claim || claim.status !== "PROPOSED") throw new EscrowServiceError("No proposed claim found for this deposit.", 409);
   if (!deposit.escrowRecord) throw new EscrowServiceError("Escrow record not found for deposit.", 409);
+  if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked to respond to a claim.", 400);
 
-  const tw = deps?.trustlessWork ?? trustlessWork;
+  const tx = resolveEscrowTxDeps(deps);
   const rail = deps?.paymentRail ?? getPaymentRailProvider();
-  const ensureWallet = deps?.ensureWallet ?? ((uid: string, email: string) => ensureUserEmbeddedWallet(uid, email));
-  const signXdr = deps?.signXdr ?? ((uid: string, xdr: string) => signUserTransactionXdr(uid, xdr));
-  const wrapFeeBump = deps?.wrapFeeBump ?? wrapFeeBumpTransaction;
+  const notify = deps?.notify ?? sendTransactionalNotification;
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
   const escrow = deposit.escrowRecord;
+  const guest = deposit.guest;
   const now = new Date();
+  const notifyHost = (template: "CLAIM_ACCEPTED_BY_GUEST" | "CLAIM_DISPUTED_BY_GUEST", data: Record<string, string | number | undefined>) =>
+    void notify({ to: deposit.host.email, template, depositRequestId: deposit.id, data: { depositSlug: deposit.publicSlug, currency: deposit.currency, ...data } }).catch(() => {});
 
   if (action === "ACCEPT") {
     if (!canTransitionDepositStatus(deposit.status, "RESOLVED_SPLIT")) throw new EscrowServiceError(`Cannot resolve deposit in status ${deposit.status}.`, 409);
+    const depositGross = Number(deposit.amount);
     const resolvedHostAmount = Number(claim.claimedAmount);
-    const resolvedGuestAmount = Number((Number(deposit.amount) - resolvedHostAmount).toFixed(6));
-    const guestAddress = deposit.guest?.stellarPublicKey ?? escrow.serviceProviderAddress ?? (deposit.guest ? await ensureWallet(deposit.guest.id, deposit.guest.email) : "");
-    const hostAddress = deposit.host.stellarPublicKey ?? escrow.approverAddress ?? (await ensureWallet(deposit.host.id, deposit.host.email));
-    const resolved = await tw.resolveDispute({ depositId: deposit.id, contractId: escrow.contractId, disputeResolver: escrow.disputeResolverAddress || tw.disputeResolverAddress || escrow.approverAddress, distributions: { [hostAddress]: String(resolvedHostAmount), [guestAddress]: String(resolvedGuestAmount) } });
-    const xdr = resolved.signedTransaction ?? resolved.unsignedTransaction;
-    const feeBump = xdr ? await wrapFeeBump({ innerXdr: xdr }) : null;
-    const releaseTxHash = resolved.txHash ?? feeBump?.txHash ?? null;
-    const payout = resolvedGuestAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: resolvedGuestAmount, method: paymentMethod, destinationPublicKey: guestAddress, beneficiaryReference: deposit.guest?.email ?? deposit.guestEmail }) : null;
-    const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash, releasedToHostAmount: resolvedHostAmount, releasedToGuestAmount: resolvedGuestAmount, resolvedAt: now } });
+    const resolvedGuestAmount = Number((depositGross - resolvedHostAmount).toFixed(6));
+    const split = await resolveEscrowSplit({
+      depositId: deposit.id, contractId: escrow.contractId, depositGross, hostGross: resolvedHostAmount,
+      host: deposit.host, guest, alreadyDisputed: false, opener: guest,
+    }, tx);
+    const payout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
+    const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
     const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
-    const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, releaseTxHash, resolvedHostAmount, resolvedGuestAmount, payoutId: payout?.payoutId ?? null } });
+    const updatedDeposit = await transitionStatus({
+      depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
+      metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, payoutId: payout?.payoutId ?? null },
+    });
+    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet });
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 
@@ -83,13 +87,60 @@ export async function respondToPartialClaim(
 
   const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
   if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, data: { claimDisputeId: claim.id } });
-  const guestSigner = deposit.guest?.stellarPublicKey ?? escrow.serviceProviderAddress ?? (deposit.guest ? await ensureWallet(deposit.guest.id, deposit.guest.email) : escrow.approverAddress);
-  const disputed = await tw.startDispute({ depositId: deposit.id, contractId: escrow.contractId, signer: guestSigner, evidence: trimmedNote });
-  if (disputed.unsignedTransaction) {
-    const signed = await signXdr(deposit.guest?.id ?? actorId, disputed.unsignedTransaction);
-    await wrapFeeBump({ innerXdr: signed.signedXdr });
-  }
+  const disputeTxHash = await openEscrowDispute({ depositId: deposit.id, contractId: escrow.contractId, opener: guest }, tx);
   const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED", guestRespondedAt: now, guestResponseNote: trimmedNote } });
-  const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", actorId, actorRole, eventType: "CLAIM_DISPUTED_BY_GUEST", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, evidenceFileIds: ids, txHash: disputed.txHash ?? null } });
+  const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", actorId, actorRole, eventType: "CLAIM_DISPUTED_BY_GUEST", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, evidenceFileIds: ids, txHash: disputeTxHash } });
+  notifyHost("CLAIM_DISPUTED_BY_GUEST", { claimedAmount: Number(claim.claimedAmount), reason: trimmedNote });
   return { deposit: updatedDeposit, claim: updatedClaim };
+}
+
+async function openEscrowDispute(input: { depositId: string; contractId: string; opener: Party }, tx: ResolvedEscrowTxDeps): Promise<string> {
+  const signer = await tx.ensureWallet(input.opener.id, input.opener.email);
+  const unsigned = await tx.trustlessWork.startDispute({ depositId: input.depositId, contractId: input.contractId, signer });
+  return (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: unsigned, signer: { kind: "user", userId: input.opener.id } }, tx)).txHash;
+}
+
+export interface EscalateClaimsDeps extends EscrowTxDeps {
+  db?: {
+    depositRequest: {
+      findMany(args: { where: { status: "CLAIM_PROPOSED"; reviewDeadlineAt: { lte: Date } }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } }; take: number }): Promise<DepositData[]>;
+    };
+    claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
+  };
+  transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
+  notify?: typeof sendTransactionalNotification;
+}
+
+/**
+ * Claims the guest did not answer within the deadline go to mediation: the host (claimant) opens the
+ * on-chain dispute and the deposit moves to DISPUTE_OPEN, where the mediator panel lists it.
+ */
+export async function escalateExpiredClaims({ now = new Date(), limit = 50 }: { now?: Date; limit?: number } = {}, deps?: EscalateClaimsDeps) {
+  const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EscalateClaimsDeps["db"]>);
+  const tx = resolveEscrowTxDeps(deps);
+  const notify = deps?.notify ?? sendTransactionalNotification;
+  const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
+  const expired = await db.depositRequest.findMany({
+    where: { status: "CLAIM_PROPOSED", reviewDeadlineAt: { lte: now } },
+    include: { host: true, guest: true, escrowRecord: true, claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1 } },
+    take: limit,
+  });
+  const escalatedIds: string[] = [];
+  const errors: Array<{ depositId: string; message: string }> = [];
+  for (const deposit of expired) {
+    const claim = deposit.claimsDisputes[0];
+    if (!claim || claim.status !== "PROPOSED" || !deposit.escrowRecord) continue;
+    try {
+      const txHash = await openEscrowDispute({ depositId: deposit.id, contractId: deposit.escrowRecord.contractId, opener: deposit.host }, tx);
+      await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED" } });
+      await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", eventType: "CLAIM_ESCALATED_NO_RESPONSE", metadata: { claimDisputeId: claim.id, contractId: deposit.escrowRecord.contractId, txHash } });
+      for (const to of [deposit.host.email, deposit.guest?.email ?? deposit.guestEmail]) {
+        void notify({ to, template: "CLAIM_ESCALATED", depositRequestId: deposit.id, data: { depositSlug: deposit.publicSlug, claimedAmount: Number(claim.claimedAmount), currency: deposit.currency } }).catch(() => {});
+      }
+      escalatedIds.push(deposit.id);
+    } catch (error) {
+      errors.push({ depositId: deposit.id, message: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { escalatedIds, errors };
 }

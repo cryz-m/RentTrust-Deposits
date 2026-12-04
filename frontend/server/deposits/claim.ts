@@ -1,6 +1,7 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { getGuestClaimDeadline } from "./claim-response.ts";
 
 export const CLAIM_CATEGORIES = ["DAMAGE", "EXTRA_CONSUMPTION", "KEYS", "OTHER"] as const;
 export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
@@ -58,7 +59,7 @@ export async function proposePartialClaim(
       },
     });
     await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, data: { claimDisputeId: claim.id } });
-    const updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: { status: "CLAIM_PROPOSED", reviewDeadlineAt: null } });
+    const updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: { status: "CLAIM_PROPOSED", reviewDeadlineAt: getGuestClaimDeadline(new Date()) } });
     await db.auditEvent.create({
       data: {
         depositRequestId: deposit.id, actorId, actorRole, eventType: "CLAIM_PROPOSED",
