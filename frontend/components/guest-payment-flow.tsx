@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
+import { buildFiscalReceiptBreakdown } from "@/lib/legal-cr";
 
 type PaymentMethod = "SINPE" | "CARD";
 
@@ -57,6 +58,7 @@ export function GuestPaymentFlow({
   const [error, setError] = useState<string | null>(null);
 
   const formattedAmount = formatPublicAmount(amount, currency);
+  const fiscal = buildFiscalReceiptBreakdown({ depositAmount: amount, retainedAmount: 0, currency });
   const isProtected = PROTECTED_STATUSES.has(status);
   const isReleased = status === "RELEASED";
 
@@ -94,6 +96,9 @@ export function GuestPaymentFlow({
       `Referencia: ${id}`,
       ...(fundTxHash ? [`Tx resguardo (Stellar Testnet): ${STELLAR_TX_URL}${fundTxHash}`] : []),
       ...(releaseTxHash ? [`Tx devolución (Stellar Testnet): ${STELLAR_TX_URL}${releaseTxHash}`] : []),
+      "",
+      "DESGLOSE FISCAL (COSTA RICA)",
+      fiscal.summaryText,
     ];
     const url = URL.createObjectURL(new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" }));
     const link = document.createElement("a");
@@ -128,6 +133,7 @@ export function GuestPaymentFlow({
           <div><p className="text-xs text-slate-500">Monto reembolsable</p><p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{formattedAmount}</p></div>
           <div><p className="text-xs text-slate-500">Devolución automática</p><p className="mt-0.5 font-medium text-slate-800">{fmtRelease(reviewDeadlineAt)}</p></div>
         </div>
+        <p className="rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600">{fiscal.custodyLabel}.</p>
         <button type="button" onClick={handleDownloadReceipt} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700">
           Descargar comprobante
         </button>

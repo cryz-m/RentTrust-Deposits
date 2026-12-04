@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { ArrivalEvidenceCard, type ArrivalEvidenceItem } from "@/components/arrival-evidence-card";
 import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
@@ -168,7 +169,10 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
           ))}
           <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
             <input type="checkbox" required checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600" />
-            <span>Acepto las reglas del depósito de garantía reembolsable y el plazo de revisión.</span>
+            <span>
+              Acepto las reglas del depósito de garantía reembolsable, el plazo de revisión y los{" "}
+              <Link href="/legal/terms" target="_blank" className="font-semibold text-emerald-700 underline hover:text-emerald-800">términos legales (Costa Rica)</Link>.
+            </span>
           </label>
           <button type="submit" disabled={submitting} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60">
             {submitting ? "Guardando..." : "Continuar"}

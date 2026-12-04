@@ -1,0 +1,59 @@
+import Link from "next/link";
+import { CURRENT_TERMS_VERSION } from "@/lib/legal-cr";
+
+export default function LegalTermsPage() {
+  return (
+    <main className="mx-auto max-w-2xl px-4 py-10 text-slate-800 sm:px-6">
+      <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <header className="space-y-1 border-b border-slate-200 pb-4">
+          <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Costa Rica · Versión {CURRENT_TERMS_VERSION}</p>
+          <h1 className="text-2xl font-bold text-slate-900">Términos y Condiciones del Depósito de Garantía</h1>
+          <p className="text-sm text-slate-600">Reglas aplicables al resguardo y devolución de depósitos en alojamientos temporales.</p>
+        </header>
+
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">1. Naturaleza del hospedaje (Ley N.º 7527)</h2>
+          <p>
+            El presente depósito corresponde exclusivamente a una estadía de hospedaje turístico o alojamiento temporal con fecha fija de ingreso y salida,
+            excluido del régimen de arrendamiento de vivienda ordinaria conforme a la Ley General de Arrendamientos Urbanos y Suburbanos (Ley N.º 7527).
+          </p>
+        </section>
+
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">2. Transparencia y defensa del consumidor (Ley N.º 7472 · MEIC)</h2>
+          <p>
+            En cumplimiento de la Ley de Promoción de la Competencia y Defensa Efectiva del Consumidor (Ley N.º 7472), el huésped conoce de previo el monto
+            exacto del depósito, los conceptos cubiertos, el plazo de revisión posterior al check-out y las reglas de devolución automática sin cargos ocultos.
+          </p>
+          <p>
+            Si el anfitrión no presenta un reclamo documentado dentro de la ventana de revisión acordada, el depósito se libera automáticamente de forma íntegra.
+          </p>
+        </section>
+
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">3. Separación fiscal y custodia (Ministerio de Hacienda)</h2>
+          <p>
+            <strong>Garantía en custodia (exenta de IVA):</strong> los fondos depositados permanecen en resguardo temporal como garantía reembolsable y no
+            constituyen ingreso gravable ni pago por servicios de hospedaje mientras se mantengan en custodia o sean devueltos al huésped.
+          </p>
+          <p>
+            En caso de aplicarse una retención parcial o total aprobada por daños o cargos cubiertos, el alojamiento es responsable de emitir la factura
+            electrónica correspondiente ante el Ministerio de Hacienda por el monto efectivamente retenido.
+          </p>
+        </section>
+
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">4. Registro de consentimiento y disputas</h2>
+          <p>
+            Al aceptar estos términos, se registra la versión vigente, fecha y hora exacta, dirección IP y agente de usuario como respaldo verificable. Las
+            disputas se resuelven con base en evidencia fotográfica de llegada y salida.
+          </p>
+        </section>
+
+        <footer className="border-t border-slate-200 pt-4 text-xs text-slate-500">
+          <Link href="/" className="font-semibold text-emerald-700 underline hover:text-emerald-800">Volver al inicio</Link>
+        </footer>
+      </div>
+    </main>
+  );
+}
