@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { OTP_CHALLENGE_COOKIE_NAME, clearOtpChallengeCookie, setOtpChallengeCookie, verifyOtpChallenge } from "@/server/auth/otp";
 import { parseCookieValue, setSessionCookie, signSessionToken } from "@/server/auth/session";
 import { prisma } from "@/server/db";
+import { ensureUserEmbeddedWallet } from "@/server/wallet/embedded-wallet";
 
 export async function POST(request: Request) {
   let body: Record<string, unknown>;
@@ -37,8 +38,9 @@ export async function POST(request: Request) {
     select: { id: true, email: true, name: true, role: true, stellarPublicKey: true, emailVerifiedAt: true },
   });
 
-  const response = NextResponse.json({ user });
-  setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey: user.stellarPublicKey }));
+  const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email);
+  const response = NextResponse.json({ user: { ...user, stellarPublicKey } });
+  setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
   clearOtpChallengeCookie(response);
   return response;
 }

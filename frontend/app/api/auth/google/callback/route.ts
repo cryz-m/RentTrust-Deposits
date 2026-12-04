@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { OAUTH_STATE_COOKIE_NAME, exchangeGoogleCode, isGoogleOAuthConfigured, verifyOAuthState } from "@/server/auth/google";
 import { appendCookieHeader, parseCookieValue, setSessionCookie, signSessionToken } from "@/server/auth/session";
 import { prisma } from "@/server/db";
+import { ensureUserEmbeddedWallet } from "@/server/wallet/embedded-wallet";
 
 function redirectWithError(requestUrl: string, errorCode: string) {
   const response = NextResponse.redirect(new URL(`/login?error=${errorCode}`, requestUrl));
@@ -28,8 +29,9 @@ export async function GET(request: Request) {
       create: { email: profile.email, name: profile.name, role: verifiedState.role, emailVerifiedAt: new Date() },
       select: { id: true, email: true, role: true, stellarPublicKey: true },
     });
+    const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email);
     const response = NextResponse.redirect(new URL(verifiedState.next, request.url));
-    setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey: user.stellarPublicKey }));
+    setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
     appendCookieHeader(response, OAUTH_STATE_COOKIE_NAME, "", 0);
     return response;
   } catch {
