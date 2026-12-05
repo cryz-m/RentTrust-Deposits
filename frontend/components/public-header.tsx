@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { cookies } from "next/headers";
+import { BrandMark } from "@/components/brand-mark";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/server/auth/session";
 
 async function getSessionRole(): Promise<string | null> {
@@ -14,23 +15,20 @@ async function getSessionRole(): Promise<string | null> {
 
 export async function PublicHeader() {
   const role = await getSessionRole();
+  const account = role
+    ? { href: role === "GUEST" ? "/mis-solicitudes" : "/dashboard", label: role === "GUEST" ? "Mis solicitudes" : "Mi panel" }
+    : { href: "/login", label: "Iniciar sesión" };
+
   return (
-    <header className="flex items-center justify-between gap-3">
-      <Link href="/" className="text-base font-bold tracking-tight text-slate-900">RentTrust</Link>
-      <nav className="flex items-center gap-3 text-sm">
-        <Link href="/propiedades" className="font-medium text-slate-600 transition hover:text-slate-900">Alojamientos</Link>
-        {role ? (
-          <Link
-            href={role === "GUEST" ? "/mis-solicitudes" : "/dashboard"}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-semibold text-slate-900 shadow-xs transition hover:bg-slate-100"
-          >
-            {role === "GUEST" ? "Mis solicitudes" : "Mi panel"}
-          </Link>
-        ) : (
-          <Link href="/login" className="rounded-xl border border-slate-200 bg-white px-4 py-2 font-semibold text-slate-900 shadow-xs transition hover:bg-slate-100">
-            Iniciar sesión
-          </Link>
-        )}
+    <header className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
+      <BrandMark />
+      <nav aria-label="Principal" className="flex items-center gap-1 text-sm sm:gap-2">
+        <Link href="/propiedades" className="rounded-lg px-2.5 py-2 font-medium whitespace-nowrap text-slate-600 transition hover:bg-slate-100 hover:text-slate-900">
+          Alojamientos
+        </Link>
+        <Link href={account.href} className="rounded-lg bg-slate-900 px-3.5 py-2 font-semibold whitespace-nowrap text-white transition hover:bg-slate-800">
+          {account.label}
+        </Link>
       </nav>
     </header>
   );

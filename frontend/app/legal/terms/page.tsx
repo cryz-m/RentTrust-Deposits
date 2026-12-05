@@ -6,7 +6,7 @@ export default function LegalTermsPage() {
     <main className="mx-auto max-w-2xl px-4 py-10 text-slate-800 sm:px-6">
       <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <header className="space-y-1 border-b border-slate-200 pb-4">
-          <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Costa Rica · Versión {CURRENT_TERMS_VERSION}</p>
+          <p className="text-sm font-semibold text-emerald-700">Costa Rica, versión {CURRENT_TERMS_VERSION}</p>
           <h1 className="text-2xl font-bold text-slate-900">Términos y Condiciones del Depósito de Garantía</h1>
           <p className="text-sm text-slate-600">Reglas aplicables al resguardo y devolución de depósitos en alojamientos temporales.</p>
         </header>
