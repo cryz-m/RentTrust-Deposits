@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { BrandMark } from "@/components/brand-mark";
 import { OtpLoginCard, type LoginRole } from "@/components/otp-login-card";
 import { SiteFooter } from "@/components/site-footer";
 
@@ -35,22 +36,24 @@ export default async function LoginPage({
         tabIndex={-1}
         className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12"
       >
-        <div className="mb-6 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold tracking-wider text-emerald-800 uppercase">
-              RentTrust
-            </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-slate-900">Inicia sesión</h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Gestiona tu depósito de garantía de forma segura.
-            </p>
-          </div>
+        <div className="mb-8 flex items-center justify-between">
+          <BrandMark />
           <Link
             href="/"
             className="shrink-0 text-sm font-medium text-slate-700 underline underline-offset-2 hover:text-slate-900"
           >
             Volver al inicio
           </Link>
+        </div>
+        <div className="mb-6">
+          <h1 className="text-3xl font-extrabold text-slate-900">
+            {role === "HOST" ? "Panel de anfitrión" : "Inicia sesión"}
+          </h1>
+          <p className="mt-1.5 text-sm text-slate-600">
+            {role === "HOST"
+              ? "Publica alojamientos y gestiona depósitos en escrow."
+              : "Sigue tus solicitudes y tu depósito de garantía."}
+          </p>
         </div>
         <OtpLoginCard key={role} role={role} nextPath={nextPath} initialError={initialError} />
         <p className="mt-4 text-center text-sm text-slate-600">
