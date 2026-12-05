@@ -12,7 +12,7 @@ export const PROPERTY_TYPES = ["HOTEL", "AIRBNB", "VACATION_RENTAL", "OTHER"] as
 export const PROPERTY_CURRENCIES = ["USD", "CRC", "USDC"] as const;
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
-export interface PropertyMetadata { summary?: string; photoUrl?: string; coveredConcepts?: string[]; masterItemPhotos?: string[]; }
+export interface PropertyMetadata { summary?: string; photoUrl?: string; coveredConcepts?: string[]; masterItemPhotos?: string[]; galleryPhotos?: string[]; }
 
 export interface PropertyDocumentSummary {
   type: PropertyDocumentType;
@@ -73,6 +73,8 @@ function normalizeMetadata(raw: Record<string, unknown>): PropertyMetadata {
   if (concepts.length > 0) meta.coveredConcepts = concepts;
   const photos = clean(raw.masterItemPhotos);
   if (photos.length > 0) meta.masterItemPhotos = photos;
+  const gallery = clean(raw.galleryPhotos);
+  if (gallery.length > 0) meta.galleryPhotos = gallery;
   return meta;
 }
 

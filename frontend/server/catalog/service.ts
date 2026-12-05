@@ -9,7 +9,7 @@ export interface CatalogPropertyRecord {
 export interface PublicPropertyDto {
   id: string; name: string; type: string; address: string | null; currency: string;
   defaultDepositAmount: number | null; reviewWindowHours: number;
-  metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
+  metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[]; galleryPhotos?: string[] };
 }
 
 export interface CatalogFilters { type?: string; query?: string }
@@ -24,12 +24,12 @@ async function getDb(deps?: CatalogDeps) {
 }
 
 export function toPublicProperty(r: CatalogPropertyRecord): PublicPropertyDto {
-  const { summary, photoUrl, coveredConcepts } = parsePropertyDescription(r.description);
+  const { summary, photoUrl, coveredConcepts, galleryPhotos } = parsePropertyDescription(r.description);
   return {
     id: r.id, name: r.name, type: r.type, address: r.address, currency: r.currency,
     defaultDepositAmount: r.defaultDepositAmount == null ? null : Number(r.defaultDepositAmount),
     reviewWindowHours: r.reviewWindowHours,
-    metadata: { ...(summary ? { summary } : {}), ...(photoUrl ? { photoUrl } : {}), ...(coveredConcepts ? { coveredConcepts } : {}) },
+    metadata: { ...(summary ? { summary } : {}), ...(photoUrl ? { photoUrl } : {}), ...(coveredConcepts ? { coveredConcepts } : {}), ...(galleryPhotos ? { galleryPhotos } : {}) },
   };
 }
 
