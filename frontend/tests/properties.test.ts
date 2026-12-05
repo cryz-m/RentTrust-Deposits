@@ -85,3 +85,8 @@ test("hosts opt properties into the public catalog; other updates leave visibili
   await assert.rejects(() => updateHostProperty("host_2", created.id, { isPublic: false }, deps), (e: unknown) => e instanceof PropertyServiceError && e.status === 403);
   assert.equal(rows[0].isPublic, true);
 });
+
+test("metadata keeps a cleaned galleryPhotos list", () => {
+  const raw = serializePropertyDescription({ photoUrl: "https://ex.com/a.jpg", galleryPhotos: ["https://ex.com/a.jpg", " ", "https://ex.com/b.jpg"] });
+  assert.deepEqual(parsePropertyDescription(raw), { photoUrl: "https://ex.com/a.jpg", galleryPhotos: ["https://ex.com/a.jpg", "https://ex.com/b.jpg"] });
+});
