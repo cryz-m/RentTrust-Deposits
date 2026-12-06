@@ -12,6 +12,7 @@ const id = (p: string) => `${p}_${randomUUID().slice(0, 8)}`;
 export function createInMemoryE2EStore() {
   const users = new Map<string, Row>(), properties = new Map<string, Row>(), deposits = new Map<string, Row>();
   const escrows = new Map<string, Row>(), claims = new Map<string, Row>(), evidence = new Map<string, Row>();
+  const holds = new Map<string, Row>();
   const audits: Row[] = [];
 
   const hydrate = (d: Row, inc?: Record<string, unknown>): Row => {
@@ -31,7 +32,7 @@ export function createInMemoryE2EStore() {
   };
 
   const base = {
-    users, properties, deposits, escrows, claims, evidence, audits,
+    users, properties, deposits, escrows, claims, evidence, holds, audits,
     user: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row: Row = { id: String(data.id ?? id("usr")), stellarPublicKey: null, ...data };
@@ -81,6 +82,12 @@ export function createInMemoryE2EStore() {
         if (!d) throw new Error(`Deposit not found: ${where.id}`);
         return Object.assign(d, data, { updatedAt: new Date() }) as never;
       },
+    },
+    depositHold: {
+      findMany: async ({ where }: { where: { depositRequestId: string; status: string } }) =>
+        [...holds.values()]
+          .filter((h) => h.depositRequestId === where.depositRequestId && h.status === where.status)
+          .sort((a, b) => new Date(String(b.placedAt)).getTime() - new Date(String(a.placedAt)).getTime()) as never,
     },
     escrowRecord: {
       upsert: async ({ where, create, update }: { where: { depositRequestId: string }; create: Record<string, unknown>; update: Record<string, unknown> }) => {

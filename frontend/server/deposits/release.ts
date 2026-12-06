@@ -1,8 +1,14 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { computeEscrowFees } from "../../lib/escrow-fees.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import {
+  listActiveHolds,
+  type DepositHoldRecord,
+  type DepositHoldStore,
+} from "../compliance/holds.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
+import { logStructured } from "../observability/logger.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -27,9 +33,11 @@ export interface ReleaseDepositDeps extends EscrowTxDeps {
   db?: {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true } }): Promise<DepositData | null> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
+    depositHold: Pick<DepositHoldStore["depositHold"], "findMany">;
   };
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
+  listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
 }
 
 /**
@@ -72,6 +80,24 @@ export async function approveAndReleaseDeposit(
   if (!deposit.escrowRecord) throw new EscrowServiceError("Escrow record not found for deposit.", 409);
   if (!canTransitionDepositStatus(deposit.status, "RELEASED")) {
     throw new EscrowServiceError(`Cannot release deposit in status ${deposit.status}.`, 409);
+  }
+
+  const listHolds =
+    deps?.listActiveHolds ??
+    ((depositRequestId: string) =>
+      listActiveHolds(
+        depositRequestId,
+        deps?.db ? { db: deps.db as unknown as DepositHoldStore } : undefined,
+      ));
+  const activeHolds = await listHolds(deposit.id);
+  if (activeHolds.length > 0) {
+    const holdTypes = [...new Set(activeHolds.map((hold) => hold.type))];
+    logStructured("warn", "deposit_release_blocked_by_hold", {
+      depositId: deposit.id,
+      holdIds: activeHolds.map((hold) => hold.id),
+      holdTypes,
+    });
+    throw new EscrowServiceError(`Release blocked by active ${holdTypes.join(", ")} hold.`, 409);
   }
 
   const tx = resolveEscrowTxDeps(deps);

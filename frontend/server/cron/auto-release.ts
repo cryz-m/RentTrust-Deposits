@@ -1,4 +1,14 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import {
+  listActiveHolds,
+  type DepositHoldRecord,
+  type DepositHoldStore,
+} from "../compliance/holds.ts";
+import {
+  screenDepositForRelease,
+  type SanctionsScreeningResult,
+  type SanctionsScreeningSubject,
+} from "../compliance/screening.ts";
 import { approveAndReleaseDeposit, type ReleaseDepositInput } from "../deposits/release.ts";
 import { captureServerError, logStructured } from "../observability/logger.ts";
 
@@ -39,7 +49,19 @@ export interface AutoReleaseCronDeps {
         select: { id: true };
       }): Promise<Array<{ id: string }>>;
     };
+    depositHold: {
+      findMany(args: {
+        where: { depositRequestId: string; status: "ACTIVE" };
+        orderBy: { placedAt: "asc" | "desc" };
+      }): Promise<DepositHoldRecord[]>;
+    };
     $queryRaw?: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  };
+  compliance?: {
+    listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
+    screenDepositForRelease?: (
+      subject: SanctionsScreeningSubject,
+    ) => Promise<SanctionsScreeningResult>;
   };
   releaseDeposit?: (input: ReleaseDepositInput) => Promise<unknown>;
 }
@@ -71,6 +93,11 @@ export async function runAutoReleaseCron(
   try {
     db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<AutoReleaseCronDeps["db"]>);
     const releaseDeposit = deps?.releaseDeposit ?? approveAndReleaseDeposit;
+    const listHolds =
+      deps?.compliance?.listActiveHolds ??
+      ((depositRequestId: string) =>
+        listActiveHolds(depositRequestId, { db: db as unknown as DepositHoldStore }));
+    const screenDeposit = deps?.compliance?.screenDepositForRelease ?? screenDepositForRelease;
 
     const lockState = await tryAdvisoryLock(db);
     if (lockState.lockedByOther) return { processed: 0, releasedIds, skippedIds, errors };
@@ -94,6 +121,46 @@ export async function runAutoReleaseCron(
       }
       activeDepositLocks.add(deposit.id);
       try {
+        const activeHolds = await listHolds(deposit.id);
+        if (activeHolds.length > 0) {
+          skippedIds.push(deposit.id);
+          logStructured("warn", "cron_auto_release_skipped", {
+            job: "auto-release",
+            depositId: deposit.id,
+            reason: "ACTIVE_HOLD",
+            holdIds: activeHolds.map((hold) => hold.id),
+            holdTypes: [...new Set(activeHolds.map((hold) => hold.type))],
+          });
+          continue;
+        }
+
+        let screening: SanctionsScreeningResult;
+        try {
+          screening = await screenDeposit({ depositRequestId: deposit.id });
+        } catch (error) {
+          skippedIds.push(deposit.id);
+          logStructured("warn", "cron_auto_release_skipped", {
+            job: "auto-release",
+            depositId: deposit.id,
+            reason: "SCREENING_ERROR",
+            screeningError: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+
+        if (screening.status !== "CLEAR") {
+          skippedIds.push(deposit.id);
+          logStructured("warn", "cron_auto_release_skipped", {
+            job: "auto-release",
+            depositId: deposit.id,
+            reason: `SCREENING_${screening.status}`,
+            screeningProvider: screening.provider,
+            screeningReferenceId: screening.referenceId,
+            screeningReason: screening.reason,
+          });
+          continue;
+        }
+
         await releaseDeposit({
           depositRequestId: deposit.id,
           actorId: "SYSTEM_CRON",
