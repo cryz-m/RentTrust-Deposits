@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
+import { SiteFooter } from "@/components/site-footer";
 
 interface DashboardShellProps {
   children: ReactNode;
@@ -33,43 +34,68 @@ export function DashboardShell({ children, title, subtitle, role }: DashboardShe
         if (active && data?.user?.role) setFetchedRole(data.user.role);
       })
       .catch(() => {});
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [role]);
 
   async function handleLogout() {
     setLoggingOut(true);
-    try { await fetch("/api/auth/logout", { method: "POST" }); } finally {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
       router.push("/login");
       router.refresh();
     }
   }
 
   const effectiveRole = role !== undefined ? role : fetchedRole;
-  const isActive = (href: string) => (href === "/dashboard" ? pathname === href : pathname.startsWith(href));
-  const links = effectiveRole === "ADMIN_MEDIATOR" ? [...NAV_ITEMS, { href: "/admin/disputes", label: "Mediación" }] : NAV_ITEMS;
+  const isActive = (href: string) =>
+    href === "/dashboard" ? pathname === href : pathname.startsWith(href);
+  const links =
+    effectiveRole === "ADMIN_MEDIATOR"
+      ? [...NAV_ITEMS, { href: "/admin/disputes", label: "Mediación" }]
+      : NAV_ITEMS;
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-6 overflow-x-auto">
-            <Link href="/dashboard" className="shrink-0 text-base font-bold tracking-tight text-slate-900">
-              Rent<span className="text-emerald-600">Trust</span>
+            <Link
+              href="/dashboard"
+              className="shrink-0 text-base font-bold tracking-tight text-slate-900"
+            >
+              Rent<span className="text-emerald-700">Trust</span>
             </Link>
             <nav aria-label="Navegación principal" className="flex items-center gap-1 sm:gap-2">
               {links.map((item) => (
-                <Link key={item.href} href={item.href} className={`min-h-[40px] shrink-0 border-b-2 px-2.5 py-2 text-sm font-medium transition ${isActive(item.href) ? "border-emerald-600 text-emerald-700" : "border-transparent text-slate-600 hover:text-slate-900"}`}>
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={isActive(item.href) ? "page" : undefined}
+                  className={`min-h-[40px] shrink-0 border-b-2 px-2.5 py-2 text-sm font-medium transition ${isActive(item.href) ? "border-emerald-600 text-emerald-800" : "border-transparent text-slate-600 hover:text-slate-900"}`}
+                >
                   {item.label}
                 </Link>
               ))}
             </nav>
           </div>
-          <button type="button" onClick={handleLogout} disabled={loggingOut} className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60">
+          <button
+            type="button"
+            onClick={handleLogout}
+            disabled={loggingOut}
+            className="min-h-[40px] rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+          >
             {loggingOut ? "Saliendo..." : "Cerrar sesión"}
           </button>
         </div>
       </header>
-      <main className="mx-auto max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 sm:py-8"
+      >
         {(title || subtitle) && (
           <div className="mb-6">
             {title && <h1 className="text-2xl font-bold tracking-tight text-slate-900">{title}</h1>}
@@ -78,6 +104,7 @@ export function DashboardShell({ children, title, subtitle, role }: DashboardShe
         )}
         {children}
       </main>
+      <SiteFooter />
     </div>
   );
 }
