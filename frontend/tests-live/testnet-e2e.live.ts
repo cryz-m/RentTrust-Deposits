@@ -2,7 +2,7 @@
  * Live Stellar Testnet + Trustless Work (dev API) end-to-end run of the five pilot scenarios (#24).
  *
  * Opt-in: it moves real testnet funds and needs credentials, so `pnpm test` never runs it.
- * Run with `RT_TESTNET_E2E=1 pnpm test:testnet` and the env vars listed in docs/testnet-e2e.md.
+ * Run with `RT_TESTNET_E2E=1 pnpm test:testnet` and the env vars listed in docs/operations/testnet-e2e.md.
  * Every on-chain hash the services return is checked on Horizon (`successful: true`).
  */
 import assert from "node:assert/strict";
