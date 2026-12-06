@@ -9,3 +9,29 @@ body {
   background-color: var(--background);
   color: var(--foreground);
 }
+
+/*
+ * Indicador de foco visible y consistente para navegación por teclado.
+ * Se declara fuera de las capas de Tailwind para que no lo anule `outline-none`
+ * en componentes que ya usan anillos de foco propios.
+ */
+:focus-visible {
+  outline: 3px solid #0f172a;
+  outline-offset: 2px;
+}
+
+::placeholder {
+  color: #475569;
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
