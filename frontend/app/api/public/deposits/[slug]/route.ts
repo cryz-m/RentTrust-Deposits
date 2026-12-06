@@ -3,10 +3,10 @@ import { buildGuestInfoNotes, validateGuestInfoPayload } from "@/lib/deposit-ui"
 import { buildConsentRecord } from "@/lib/legal-cr";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { prisma } from "@/server/db";
+import { buildDepositResponse } from "@/server/deposits/public-view";
 import { submitKycDocument, type KycDb } from "@/server/kyc/service";
-import { parsePropertyDescription } from "@/server/properties/service";
 
-export async function GET(_request: Request, context: { params: Promise<{ slug: string }> }) {
+export async function GET(request: Request, context: { params: Promise<{ slug: string }> }) {
   const { slug } = await context.params;
   if (!slug?.trim()) return NextResponse.json({ error: "Deposit link not found." }, { status: 404 });
   const record = await prisma.depositRequest.findUnique({
@@ -20,31 +20,9 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
   });
   if (!record) return NextResponse.json({ error: "Deposit link not found." }, { status: 404 });
 
-  const byStage: Record<string, number> = {};
-  for (const file of record.evidenceFiles) byStage[file.stage] = (byStage[file.stage] ?? 0) + 1;
-  const claim = record.claimsDisputes[0];
-  return NextResponse.json({
-    deposit: {
-      id: record.id, publicSlug: record.publicSlug, status: record.status, amount: Number(record.amount),
-      currency: record.currency, checkInAt: record.checkInAt, checkoutAt: record.checkoutAt,
-      stayLengthDays: record.stayLengthDays, stayReviewStatus: record.stayReviewStatus,
-      checkedInAt: record.checkedInAt, arrivalEvidenceEndsAt: record.arrivalEvidenceEndsAt,
-      guestName: record.guestName, guestEmail: record.guestEmail, reservationCode: record.reservationCode,
-      reviewDeadlineAt: record.reviewDeadlineAt,
-      property: {
-        id: record.property.id, name: record.property.name, type: record.property.type, address: record.property.address,
-        currency: record.property.currency, reviewWindowHours: record.property.reviewWindowHours,
-        arrivalEvidenceWindowHours: record.property.arrivalEvidenceWindowHours,
-        accessibilityFeatures: record.property.accessibilityFeatures,
-        accessibilityNotes: record.property.accessibilityNotes,
-        metadata: parsePropertyDescription(record.property.description),
-      },
-      escrowRecord: record.escrowRecord,
-      latestClaim: claim ? { ...claim, claimedAmount: Number(claim.claimedAmount) } : null,
-      evidenceSummary: { total: record.evidenceFiles.length, byStage },
-      arrivalEvidence: record.evidenceFiles.filter((f) => f.stage === "ARRIVAL_2H"),
-    },
-  });
+  const session = getSessionFromRequest(request);
+  const viewer = session ? { userId: session.userId, role: session.role, email: session.email } : null;
+  return NextResponse.json({ deposit: buildDepositResponse(record, viewer) });
 }
 
 export async function POST(request: Request, context: { params: Promise<{ slug: string }> }) {
