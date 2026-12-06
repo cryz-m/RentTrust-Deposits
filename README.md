@@ -5,10 +5,12 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
 ## Architecture
 
 - `frontend/` — Next.js App Router application, Prisma schema and migrations, server domain services (`server/`), API routes (`app/api/`), and `node:test` unit/E2E suite (`tests/`).
-- `docs/` — Architecture and compliance references:
-  - `docs/escrow-roles.md` — Escrow roles and milestone responsibilities.
-  - `docs/payment-rails.md` — Card/SINPE/USDC funding rails and settlement flow.
-  - `docs/legal-compliance-cr.md` — Costa Rica legal consent and compliance notes.
+- `docs/` — Documentation by topic (index: [docs/README.md](docs/README.md)):
+  - `docs/architecture/` — Escrow roles and architecture decision records (ADRs).
+  - `docs/payments/` — Card/SINPE/USDC funding rails and settlement flow.
+  - `docs/legal/` — Costa Rica legal consent and compliance notes.
+  - `docs/operations/` — Runbooks, such as the live Testnet E2E run.
+  - `docs/research/` — Background research.
   - `docs/compliance-controls.md` — Holds, sanctions screening, dual control and compliance kill switch.
   - `docs/kyc-pii.md` — KYC identity storage, encryption, access, retention, and notes backfill.
 
@@ -71,7 +73,7 @@ All of these are server-side. In production, missing values fail closed and neve
 | `STELLAR_NETWORK_PASSPHRASE` / `STELLAR_HORIZON_URL` | Network override (defaults to Testnet) |
 | `EMBEDDED_WALLET_PROVIDER=privy`, `EMBEDDED_WALLET_APP_ID`, `EMBEDDED_WALLET_APP_SECRET` | Privy server wallets (Stellar), signed via `raw_sign` |
 
-See [docs/escrow-roles.md](docs/escrow-roles.md) for who signs what and how fees reach the settlement amounts.
+See [docs/architecture/escrow-roles.md](docs/architecture/escrow-roles.md) for who signs what and how fees reach the settlement amounts.
 
 Evidence uploads use a presigned PUT that signs `content-length` and `x-amz-checksum-sha256`. After uploading, the client calls `POST /api/evidence/:id/confirm` so the server can re-hash the stored object. Only confirmed evidence can be read or attached to claims.
 
@@ -82,4 +84,4 @@ Evidence uploads use a presigned PUT that signs `content-length` and `x-amz-chec
 3. **Stay lifecycle:** Deposit transitions through `FUNDED` -> `CHECKED_IN` -> `CHECKOUT_REVIEW`.
 4. **Settlement:** Host either approves full release to the guest, proposes a partial damage claim (guest can accept or dispute for mediator review), or lets the review window expire for automatic release by the cron job.
 
-Automated live run of the five scenarios: see [docs/testnet-e2e.md](docs/testnet-e2e.md).
+Automated live run of the five scenarios: see [docs/operations/testnet-e2e.md](docs/operations/testnet-e2e.md).
