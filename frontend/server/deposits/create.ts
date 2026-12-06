@@ -39,7 +39,7 @@ export function getDepositCreateErrorStatus(error: unknown): { status: number; m
 export function generatePublicSlug(propertyName: string): string {
   const prefix = propertyName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
     .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24);
-  return `${prefix || "dep"}-${randomBytes(3).toString("hex")}`;
+  return `${prefix || "dep"}-${randomBytes(16).toString("hex")}`;
 }
 async function getDb(deps?: DepositCreateDeps) {
   return deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<DepositCreateDeps["db"]>);

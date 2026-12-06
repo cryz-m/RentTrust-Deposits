@@ -16,8 +16,17 @@ function createHarness(hostId = "host_1", isActive = true) {
   return { deposits, audits, deps };
 }
 
-test("generatePublicSlug builds URL-safe <prefix>-<6hex> slugs", () => {
-  assert.match(generatePublicSlug("Villa Sofía & Spa!"), /^villa-sofia-spa-[0-9a-f]{6}$/);
+test("generatePublicSlug builds URL-safe slugs with at least 128 bits of entropy", () => {
+  const slug = generatePublicSlug("Villa Sofía & Spa!");
+  assert.match(slug, /^villa-sofia-spa-[0-9a-f]{32}$/);
+  const entropyHex = slug.slice(slug.lastIndexOf("-") + 1);
+  assert.equal(entropyHex.length * 4, 128);
+});
+
+test("generatePublicSlug does not reuse slugs across calls", () => {
+  const slugs = new Set(Array.from({ length: 100 }, () => generatePublicSlug("Casa Pacífico")));
+  assert.equal(slugs.size, 100);
+  for (const slug of slugs) assert.match(slug, /^casa-pacifico-[0-9a-f]{32}$/);
 });
 
 test("createDepositLink validates input, computes reviewDeadlineAt, and logs audit", async () => {
