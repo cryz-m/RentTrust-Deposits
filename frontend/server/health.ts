@@ -23,9 +23,21 @@ export function getHealthStatus(
 ): HealthStatus {
   const modes = getRuntimeModes(env);
   const missingConfiguration = findProductionConfigProblems(env);
+  // "not-configured" means the code refuses its dev fallback (deployed staging
+  // included), so those integrations are unusable even though production is
+  // false. Simulated modes are intentional outside production and stay "ok".
+  const refusedFallbacks = [
+    modes.trustlessWork === "not-configured" ? "trustlessWork" : null,
+    modes.paymentRail === "not-configured" ? "paymentRail" : null,
+    modes.embeddedWallet === "not-configured" ? "embeddedWallet" : null,
+    modes.stellarSponsor === "not-configured" ? "stellarSponsor" : null,
+    modes.platformKeys === "not-configured" ? "platformKeys" : null,
+  ].filter((mode): mode is string => mode !== null);
   return {
-    // Outside production, simulated integrations are expected and not "degraded".
-    status: modes.production && missingConfiguration.length > 0 ? "degraded" : "ok",
+    status:
+      refusedFallbacks.length > 0 || (modes.production && missingConfiguration.length > 0)
+        ? "degraded"
+        : "ok",
     service: "renttrust-deposits",
     environment: modes.environment,
     stellarNetwork: modes.stellarNetwork,

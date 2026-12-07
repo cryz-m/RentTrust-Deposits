@@ -61,7 +61,9 @@ function productionEnv(
     EMBEDDED_WALLET_APP_ID: "privy-app",
     EMBEDDED_WALLET_APP_SECRET: "privy-secret",
     EMAIL_PROVIDER_API_KEY: "re_live_key",
-    SANCTIONS_SCREENING_PROVIDER: "complyadvantage",
+    // "manual" is implemented by the screening module but is not production-ready,
+    // so it is the closest thing to a complete configuration today.
+    SANCTIONS_SCREENING_PROVIDER: "manual",
     STORAGE_ENDPOINT: "https://r2.example",
     STORAGE_BUCKET: "evidence",
     STORAGE_ACCESS_KEY_ID: "ak",
@@ -281,9 +283,10 @@ test("email: simulated mode outside production is reported as SIMULATED, never S
   assert.equal(audits[0].eventType, "NOTIFICATION_SIMULATED");
 });
 
-test("production config: a complete mainnet setup only lacks a live payment rail", () => {
+test("production config: a complete mainnet setup only lacks a live rail and a real screening provider", () => {
   assert.deepEqual(findProductionConfigProblems(productionEnv()), [
     "PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)",
+    "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
   ]);
 });
 
@@ -348,6 +351,43 @@ test("production config: rejects Testnet values, malformed keys and shared role 
   );
 });
 
+test("production config: rejects sanctions providers the screening module does not implement", () => {
+  const unknown = findProductionConfigProblems(
+    productionEnv({ SANCTIONS_SCREENING_PROVIDER: "complyadvantage" }),
+  );
+  const problem = unknown.find((entry) =>
+    entry.startsWith("SANCTIONS_SCREENING_PROVIDER is not implemented"),
+  );
+  assert.ok(problem, "unknown provider is reported explicitly");
+  assert.match(problem, /manual, noop/);
+  assert.equal(
+    unknown.includes("SANCTIONS_SCREENING_PROVIDER must be a real screening provider"),
+    false,
+  );
+
+  // The two providers that do exist are still refused in production.
+  for (const provider of ["manual", "noop"]) {
+    assert.ok(
+      findProductionConfigProblems(productionEnv({ SANCTIONS_SCREENING_PROVIDER: provider })).includes(
+        "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
+      ),
+      provider,
+    );
+  }
+  // Missing or placeholder values keep the missing-variable message.
+  for (const provider of [undefined, "", "replace-with-sanctions-provider"]) {
+    const problems = findProductionConfigProblems(
+      productionEnv({ SANCTIONS_SCREENING_PROVIDER: provider }),
+    );
+    assert.ok(problems.includes("SANCTIONS_SCREENING_PROVIDER is missing"), String(provider));
+    assert.equal(
+      problems.some((entry) => entry.startsWith("SANCTIONS_SCREENING_PROVIDER is not implemented")),
+      false,
+      String(provider),
+    );
+  }
+});
+
 test("startup guard: production with problems throws, development and staging do not", async () => {
   assert.throws(() => assertProductionConfig(productionEnv()), ProductionConfigError);
   assert.throws(
@@ -378,6 +418,59 @@ function horizon(
   }) as typeof fetch;
   return { fetchFn, calls };
 }
+
+test("startup readiness: static problems no longer skip the platform trustline check", async () => {
+  const reachable = horizon(200, [{ asset_code: "USDC", asset_issuer: MAINNET_USDC_ISSUER }]);
+  await assert.rejects(
+    () => assertProductionReadiness(productionEnv(), reachable.fetchFn),
+    (error: unknown) => {
+      assert.ok(error instanceof ProductionConfigError);
+      assert.deepEqual(error.problems, [
+        "PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)",
+        "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
+      ]);
+      return true;
+    },
+  );
+  // The missing rail is static; the trustline check still ran against Horizon.
+  assert.deepEqual(reachable.calls, [
+    `https://horizon.stellar.org/accounts/${platform.publicKey()}`,
+  ]);
+
+  const missingAccount = horizon(404);
+  await assert.rejects(
+    () => assertProductionReadiness(productionEnv(), missingAccount.fetchFn),
+    (error: unknown) => {
+      assert.ok(error instanceof ProductionConfigError);
+      assert.ok(
+        error.problems.includes(
+          "TRUSTLESS_WORK_PLATFORM_ADDRESS has no usable USDC trustline (ACCOUNT_NOT_FOUND)",
+        ),
+      );
+      return true;
+    },
+  );
+
+  // A Horizon outage is not itself a startup problem: no trustline entry is
+  // added for HORIZON_UNAVAILABLE, and the static problems still throw once.
+  let outageCalls = 0;
+  const outage = (async () => {
+    outageCalls += 1;
+    throw new Error("horizon down");
+  }) as typeof fetch;
+  await assert.rejects(
+    () => assertProductionReadiness(productionEnv(), outage),
+    (error: unknown) => {
+      assert.ok(error instanceof ProductionConfigError);
+      assert.equal(
+        error.problems.some((problem) => problem.startsWith("TRUSTLESS_WORK_PLATFORM_ADDRESS")),
+        false,
+      );
+      return true;
+    },
+  );
+  assert.equal(outageCalls, 1);
+});
 
 test("trustline: platform address needs a USDC trustline with the configured issuer", async () => {
   const env = productionEnv();
@@ -440,7 +533,7 @@ test("health reports modes and missing configuration without secret values", () 
       embeddedWallet: "privy",
       stellarSponsor: "configured",
       platformKeys: "configured",
-      sanctionsScreening: "complyadvantage",
+      sanctionsScreening: "manual",
       storage: "configured",
     },
   );
@@ -460,6 +553,66 @@ test("health reports modes and missing configuration without secret values", () 
       continue;
     assert.equal(serialized.includes(value), false, `health leaked ${name}`);
   }
+});
+
+test("health degrades when a deployed non-production build refuses its integration fallbacks", () => {
+  // NODE_ENV=production makes the code refuse dev fallbacks, but APP_ENV=staging
+  // keeps production=false. Such a build cannot escrow, pay or create wallets.
+  const staging = getHealthStatus({
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    PAYMENT_RAIL_PROVIDER: "testnet-mock",
+  });
+  assert.equal(staging.modes.production, false);
+  assert.equal(staging.modes.paymentRail, "testnet-mock");
+  assert.equal(staging.modes.trustlessWork, "not-configured");
+  assert.equal(staging.modes.embeddedWallet, "not-configured");
+  assert.equal(staging.status, "degraded");
+
+  // Simulated modes stay healthy outside production, and missing production
+  // variables alone do not degrade a staging build when every hard dependency
+  // is configured.
+  const readyStaging = getHealthStatus({
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    TRUSTLESS_WORK_API_KEY: "tw_staging_key",
+    EMBEDDED_WALLET_PROVIDER: "privy",
+    EMBEDDED_WALLET_APP_ID: "privy-app",
+    EMBEDDED_WALLET_APP_SECRET: "privy-secret",
+    STELLAR_SPONSOR_SECRET_KEY: sponsor.secret(),
+    TRUSTLESS_WORK_RELEASE_SIGNER_SECRET: releaseSigner.secret(),
+    TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: disputeResolver.secret(),
+  });
+  assert.equal(readyStaging.status, "ok");
+  assert.ok(readyStaging.missingConfiguration.length > 0);
+});
+
+test("runtime modes: environment and production cannot contradict", () => {
+  const cases: Array<Record<string, string | undefined>> = [
+    { APP_ENV: "", NODE_ENV: "production" },
+    { APP_ENV: "   ", NODE_ENV: "production" },
+    { APP_ENV: "prodution", NODE_ENV: "production" },
+    { APP_ENV: "prod", NODE_ENV: "development" },
+    { APP_ENV: "mainnet" },
+    { APP_ENV: " Production ", NODE_ENV: "development" },
+    { APP_ENV: "staging", NODE_ENV: "production" },
+    { APP_ENV: "development", NODE_ENV: "production" },
+    { NODE_ENV: "production" },
+    { NODE_ENV: "test" },
+    {},
+  ];
+  for (const env of cases) {
+    const modes = getRuntimeModes(env);
+    assert.equal(
+      modes.production,
+      modes.environment === "production",
+      JSON.stringify(env),
+    );
+  }
+  assert.equal(getRuntimeModes({ APP_ENV: "", NODE_ENV: "production" }).environment, "production");
+  assert.equal(getRuntimeModes({ APP_ENV: "   ", NODE_ENV: "production" }).production, true);
+  assert.equal(getRuntimeModes({ APP_ENV: "prodution", NODE_ENV: "production" }).production, true);
 });
 
 test("runtime modes treat .env.example placeholders as not configured", () => {

@@ -59,6 +59,22 @@ const NON_PRODUCTION_ENV_NAMES = new Set([
 const normalizeEnvName = (value: string | undefined): string => (value ?? "").trim().toLowerCase();
 
 /**
+ * The effective environment name. `APP_ENV` only wins when it is a recognized
+ * name; an empty, whitespace-only or misspelled value falls back to
+ * `NODE_ENV`. Production aliases (`prod`, `mainnet`) collapse to
+ * `"production"` so this string and `isProductionEnvironment` cannot disagree.
+ */
+export function getNormalizedEnvironmentName(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const appEnvironment = normalizeEnvName(env.APP_ENV);
+  const recognized =
+    PRODUCTION_ENV_NAMES.has(appEnvironment) || NON_PRODUCTION_ENV_NAMES.has(appEnvironment);
+  const resolved = recognized ? appEnvironment : normalizeEnvName(env.NODE_ENV) || "development";
+  return PRODUCTION_ENV_NAMES.has(resolved) ? "production" : resolved;
+}
+
+/**
  * Whether this process runs as production. `APP_ENV` is an operator override,
  * but only for values it recognizes: an empty, whitespace-only or misspelled
  * `APP_ENV` (`prodution`) must not turn production mode off, so it falls back
@@ -67,10 +83,7 @@ const normalizeEnvName = (value: string | undefined): string => (value ?? "").tr
 export function isProductionEnvironment(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  const appEnvironment = normalizeEnvName(env.APP_ENV);
-  if (NON_PRODUCTION_ENV_NAMES.has(appEnvironment)) return false;
-  if (PRODUCTION_ENV_NAMES.has(appEnvironment)) return true;
-  return PRODUCTION_ENV_NAMES.has(normalizeEnvName(env.NODE_ENV));
+  return PRODUCTION_ENV_NAMES.has(getNormalizedEnvironmentName(env));
 }
 
 /**

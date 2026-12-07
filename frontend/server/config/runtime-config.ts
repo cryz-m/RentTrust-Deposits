@@ -13,7 +13,7 @@
  * - checks on Horizon that the platform fee address holds a USDC trustline.
  */
 import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
-import { isProductionEnvironment } from "../compliance/screening.ts";
+import { getNormalizedEnvironmentName, isProductionEnvironment } from "../compliance/screening.ts";
 import { isResendConfigured } from "../notifications/service.ts";
 import { resolvePaymentRailMode, type PaymentRailMode } from "../payments/rail-provider.ts";
 
@@ -78,7 +78,7 @@ export function getRuntimeModes(env: Env = process.env): RuntimeModes {
   const fallbackRefused = env.NODE_ENV === "production";
   const fallback = <T extends string>(devMode: T) => (fallbackRefused ? "not-configured" : devMode);
   return {
-    environment: env.APP_ENV?.trim() || env.NODE_ENV || "development",
+    environment: getNormalizedEnvironmentName(env),
     production: isProductionEnvironment(env),
     stellarNetwork: getConfiguredStellarNetwork(env),
     trustlessWork: isConfiguredValue(env.TRUSTLESS_WORK_API_KEY) ? "live" : fallback("simulated"),
@@ -217,9 +217,17 @@ export function findProductionConfigProblems(env: Env = process.env): string[] {
     problems.push("PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)");
   }
   if (
-    ["noop", "none", "manual"].includes(
-      env.SANCTIONS_SCREENING_PROVIDER?.trim().toLowerCase() ?? "",
-    )
+    isConfiguredValue(env.SANCTIONS_SCREENING_PROVIDER) &&
+    !["manual", "noop"].includes(env.SANCTIONS_SCREENING_PROVIDER.trim().toLowerCase())
+  ) {
+    // Keep in sync with server/compliance/screening.ts, the only place that
+    // builds a provider. An unknown name used to pass startup and then return
+    // ERROR for every release.
+    problems.push(
+      "SANCTIONS_SCREENING_PROVIDER is not implemented; the only implemented values (manual, noop) are not production-ready",
+    );
+  } else if (
+    ["manual", "noop"].includes(env.SANCTIONS_SCREENING_PROVIDER?.trim().toLowerCase() ?? "")
   ) {
     problems.push("SANCTIONS_SCREENING_PROVIDER must be a real screening provider");
   }
@@ -290,22 +298,33 @@ export async function checkPlatformUsdcTrustline(
 }
 
 /**
- * Startup guard for production: static configuration first, then the platform
- * trustline. Horizon outages do not block startup (logged by the caller); a
- * definitive "no account" or "no trustline" does, because every release would
- * fail on-chain when the platform fee cannot be paid.
+ * Startup guard for production: static configuration and the platform trustline
+ * are checked independently so one failure does not hide the other. Horizon
+ * outages do not block startup (logged by the caller); a definitive "no
+ * account" or "no trustline" does, because every release would fail on-chain
+ * when the platform fee cannot be paid.
  */
 export async function assertProductionReadiness(
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,
 ): Promise<TrustlineCheck | null> {
   if (!isProductionEnvironment(env)) return null;
-  assertProductionConfig(env);
-  const trustline = await checkPlatformUsdcTrustline(env, fetchFn);
-  if (!trustline.ok && trustline.reason !== "HORIZON_UNAVAILABLE") {
-    throw new ProductionConfigError([
+  const problems = findProductionConfigProblems(env);
+  // Only ask Horizon when the address is configured; a missing or malformed
+  // address is already reported by findProductionConfigProblems.
+  const trustline = isConfiguredValue(env.TRUSTLESS_WORK_PLATFORM_ADDRESS)
+    ? await checkPlatformUsdcTrustline(env, fetchFn)
+    : null;
+  if (
+    trustline &&
+    !trustline.ok &&
+    trustline.reason !== "HORIZON_UNAVAILABLE" &&
+    trustline.reason !== "ADDRESS_NOT_CONFIGURED"
+  ) {
+    problems.push(
       `TRUSTLESS_WORK_PLATFORM_ADDRESS has no usable USDC trustline (${trustline.reason})`,
-    ]);
+    );
   }
+  if (problems.length > 0) throw new ProductionConfigError(problems);
   return trustline;
 }
