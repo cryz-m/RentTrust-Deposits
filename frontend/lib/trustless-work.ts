@@ -136,8 +136,11 @@ export class TrustlessWorkClient {
       try {
         res = await fetchImpl(`${this.apiUrl}${path}`, { method, headers, body: method === "POST" ? JSON.stringify(body) : undefined });
       } catch (error) {
-        // Only transport failures land here. Retrying is safe even for POST because every write
-        // carries a deterministic Idempotency-Key, so a replay cannot double-apply the operation.
+        // Only transport failures land here. Reads and unsigned-transaction requests are safe to
+        // replay; a submission that reached the service may already have applied even though this
+        // request failed, and the deterministic Idempotency-Key does not settle the ledger outcome.
+        // Submission callers must reconcile a failed call by looking up the hash they already know
+        // (see `executeEscrowTx`), never by assuming the operation did not apply.
         const message = error instanceof Error ? error.message : String(error);
         if (attempt < MAX_RETRIES) {
           await sleep(retryDelayMs * 2 ** attempt);
