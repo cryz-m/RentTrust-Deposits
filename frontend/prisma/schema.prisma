@@ -136,12 +136,15 @@ model User {
   stellarPublicKey String?   @unique
   embeddedWalletId String?   @unique
   emailVerifiedAt  DateTime?
+  mfaSecret        String?
+  mfaEnabledAt     DateTime?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
   properties        Property[]
   hostedDeposits    DepositRequest[]  @relation("HostDeposits")
   guestDeposits     DepositRequest[]  @relation("GuestDeposits")
+  assignedDeposits  DepositRequest[]  @relation("AssignedMediator")
   uploadedEvidences EvidenceFile[]    @relation("EvidenceUploader")
   proposedClaims    ClaimDispute[]    @relation("ClaimProposer")
   mediatedClaims    ClaimDispute[]    @relation("ClaimMediator")
@@ -242,9 +245,11 @@ model PropertyDocument {
 model DepositRequest {
   id                    String        @id @default(cuid())
   publicSlug            String        @unique
+  publicSlugExpiresAt   DateTime?
   propertyId            String
   hostId                String
   guestId               String?
+  assignedMediatorId    String?
   guestEmail            String
   guestName             String?
   reservationCode       String?
@@ -270,6 +275,7 @@ model DepositRequest {
   property         Property          @relation(fields: [propertyId], references: [id], onDelete: Restrict)
   host             User              @relation("HostDeposits", fields: [hostId], references: [id], onDelete: Restrict)
   guest            User?             @relation("GuestDeposits", fields: [guestId], references: [id], onDelete: SetNull)
+  assignedMediator User?             @relation("AssignedMediator", fields: [assignedMediatorId], references: [id], onDelete: SetNull)
   escrowRecord     EscrowRecord?
   evidenceFiles    EvidenceFile[]
   claimsDisputes   ClaimDispute[]
@@ -286,6 +292,8 @@ model DepositRequest {
   @@index([hostId])
   @@index([guestId])
   @@index([guestEmail])
+  @@index([assignedMediatorId])
+  @@index([publicSlugExpiresAt])
 }
 
 model EscrowRecord {

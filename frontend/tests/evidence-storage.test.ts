@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SESSION_COOKIE_NAME, signSessionToken } from "../server/auth/session.ts";
 import {
   ALLOWED_EVIDENCE_MIME_TYPES,
   EvidenceValidationError,
@@ -55,15 +56,30 @@ test("createPresignedStorageUrl generates deterministic AWS SigV4 URLs for PUT a
   assert.match(parsed.searchParams.get("X-Amz-Signature") ?? "", /^[a-f0-9]{64}$/);
 });
 
-test("getEvidenceActor and canActorAccessDeposit enforce role and ownership", () => {
-  const dep = { hostId: "host_1", guestId: "guest_1", guestEmail: "guest@example.com" };
+test("getEvidenceActor trusts only signed session cookies and ignores x-actor-* headers", () => {
+  const spoofed = new Request("http://localhost/api/evidence/upload-url", {
+    headers: { "x-actor-id": "host_1", "x-actor-role": "HOST", "x-actor-email": "host@example.com" },
+  });
+  assert.equal(getEvidenceActor(spoofed), null);
+
+  const token = signSessionToken({ userId: "guest_2", email: "guest@example.com", role: "GUEST" });
+  const authenticated = new Request("http://localhost/api/evidence/upload-url", {
+    headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`, "x-actor-id": "host_1", "x-actor-role": "HOST" },
+  });
+  assert.deepEqual(getEvidenceActor(authenticated), { id: "guest_2", role: "GUEST", email: "guest@example.com" });
+  assert.equal(getEvidenceActor(new Request("http://localhost/api/evidence/upload-url")), null);
+});
+
+test("canActorAccessDeposit enforces role, ownership, and admin assignment", () => {
+  const dep = { hostId: "host_1", guestId: "guest_1", guestEmail: "guest@example.com", assignedMediatorId: "med_1" };
   assert.equal(canActorAccessDeposit({ id: "host_1", role: "HOST" }, dep), true);
   assert.equal(canActorAccessDeposit({ id: "host_2", role: "HOST" }, dep), false);
   assert.equal(canActorAccessDeposit({ id: "guest_1", role: "GUEST" }, dep), true);
   assert.equal(canActorAccessDeposit({ id: "guest_x", role: "GUEST", email: "GUEST@example.com" }, dep), true);
   assert.equal(canActorAccessDeposit({ id: "guest_2", role: "GUEST" }, dep), false);
   assert.equal(canActorAccessDeposit({ id: "med_1", role: "ADMIN_MEDIATOR" }, dep), true);
-  assert.equal(getEvidenceActor(new Request("http://localhost/api/evidence/upload-url")), null);
+  assert.equal(canActorAccessDeposit({ id: "med_2", role: "ADMIN_MEDIATOR" }, dep), false);
+  assert.equal(canActorAccessDeposit({ id: "med_1", role: "ADMIN_MEDIATOR" }, { ...dep, assignedMediatorId: null }), false);
 });
 
 test("getEvidenceActor ignores spoofed x-actor-* headers without a signed session", () => {

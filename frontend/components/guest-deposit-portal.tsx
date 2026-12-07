@@ -8,22 +8,32 @@ import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
 
-interface PublicDepositData {
-  id: string; publicSlug: string; status: string; amount: number; currency: string;
-  checkInAt: string; checkoutAt: string; stayLengthDays?: number; stayReviewStatus?: string;
-  guestName: string | null; guestEmail: string | null;
-  checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
-  reviewDeadlineAt?: string | null;
-  arrivalEvidence?: ArrivalEvidenceItem[];
-  latestClaim?: { id: string; claimedAmount: number; reason: string; createdAt: string } | null;
-  evidenceSummary?: { total: number; byStage: Record<string, number> };
-  escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
+interface AuthenticatedDepositDetail {
+  id: string; publicSlug: string; guestName: string | null; guestEmail: string; reservationCode: string | null;
   property: {
-    name: string; address: string | null; reviewWindowHours: number; arrivalEvidenceWindowHours?: number;
-    accessibilityFeatures?: string[]; accessibilityNotes?: string | null;
+    id: string; name: string; address: string | null; currency: string; reviewWindowHours: number;
+    arrivalEvidenceWindowHours: number;
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
+  escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
+  latestClaim?: { id: string; status: string; claimedAmount: number; currency: string; reason: string; createdAt: string } | null;
+  evidenceSummary?: { total: number; byStage: Record<string, number> };
+  arrivalEvidence?: ArrivalEvidenceItem[];
 }
+
+interface PublicDepositData {
+  status: string; amount: number; currency: string;
+  checkInAt: string; checkoutAt: string; stayLengthDays?: number; stayReviewStatus?: string;
+  checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
+  reviewDeadlineAt?: string | null;
+  latestClaim?: { category: string } | null;
+  property: { type: string; accessibilityFeatures?: string[]; accessibilityNotes?: string | null };
+  authenticatedDetail?: AuthenticatedDepositDetail;
+}
+
+const PROPERTY_TYPE_LABELS: Record<string, string> = {
+  HOTEL: "Hotel", AIRBNB: "Airbnb", VACATION_RENTAL: "Alquiler vacacional", OTHER: "Alojamiento",
+};
 
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("es-CR", { day: "numeric", month: "short", year: "numeric" });
 const fieldCls = "mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
@@ -50,8 +60,8 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         if (!depRes.ok) return setNotFound(true);
         const data = (await depRes.json()) as { deposit: PublicDepositData };
         setDeposit(data.deposit);
-        setGuestName(data.deposit.guestName ?? "");
-        setGuestEmail(data.deposit.guestEmail ?? "");
+        setGuestName(data.deposit.authenticatedDetail?.guestName ?? "");
+        setGuestEmail(data.deposit.authenticatedDetail?.guestEmail ?? "");
         if (meRes?.ok) {
           const me = (await meRes.json()) as { user?: { userId?: string; id?: string; email: string; role: string } };
           if (me.user?.email) setAuthUser({ id: me.user.id ?? me.user.userId ?? "", email: me.user.email, role: me.user.role });
@@ -60,7 +70,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       .catch(() => active && setNotFound(true))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
-  }, [slug]);
+  }, [slug, authUser?.id]);
 
   async function handleSubmitInfo(e: FormEvent) {
     e.preventDefault();
@@ -86,8 +96,11 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
     </div>
   );
 
-  const { property } = deposit;
-  const meta = property.metadata;
+  const detail = deposit.authenticatedDetail;
+  const privateProperty = detail?.property;
+  const meta = privateProperty?.metadata ?? {};
+  const propertyLabel = privateProperty?.name ?? PROPERTY_TYPE_LABELS[deposit.property.type] ?? "Alojamiento";
+  const claim = detail?.latestClaim ?? null;
   const statusMeta = getDepositStatusMeta(deposit.status);
   const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"].includes(deposit.status);
   const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN", "RESOLVED_SPLIT"].includes(deposit.status);
@@ -103,14 +116,14 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         {meta.photoUrl && (
           /* eslint-disable-next-line @next/next/no-img-element */
-          <img src={meta.photoUrl} alt={property.name} className="h-44 w-full object-cover" />
+          <img src={meta.photoUrl} alt={propertyLabel} className="h-44 w-full object-cover" />
         )}
         <div className="space-y-4 p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
               <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Depósito de garantía reembolsable</p>
-              <h1 className="mt-1 text-xl font-bold text-slate-900">{property.name}</h1>
-              {property.address && <p className="text-xs text-slate-500">{property.address}</p>}
+              <h1 className="mt-1 text-xl font-bold text-slate-900">{propertyLabel}</h1>
+              {privateProperty?.address && <p className="text-xs text-slate-500">{privateProperty.address}</p>}
             </div>
             <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{statusMeta.label}</span>
           </div>
@@ -118,7 +131,13 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
             <div><p className="text-xs text-slate-500">Monto reembolsable</p><p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{formatPublicAmount(deposit.amount, deposit.currency)}</p></div>
             <div><p className="text-xs text-slate-500">Estadía</p><p className="mt-0.5 font-medium text-slate-800">{fmtDate(deposit.checkInAt)} – {fmtDate(deposit.checkoutAt)}</p></div>
           </div>
-          <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">{formatAutoReturnWindow(property.reviewWindowHours)}</p>
+          <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+            {privateProperty
+              ? formatAutoReturnWindow(privateProperty.reviewWindowHours)
+              : deposit.reviewDeadlineAt
+                ? `Revisión hasta el ${fmtDate(deposit.reviewDeadlineAt)}`
+                : "Devolución automática al vencer el plazo de revisión."}
+          </p>
           {deposit.stayReviewStatus === "PENDING_REVIEW" && (
             <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
               Estadía larga en revisión: el depósito no puede fondearse hasta que el equipo apruebe la estadía.
@@ -134,43 +153,57 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
               {meta.coveredConcepts.map((item) => <span key={item} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">{item}</span>)}
             </div>
           )}
-          {((property.accessibilityFeatures?.length ?? 0) > 0 || property.accessibilityNotes) && (
+          {((deposit.property.accessibilityFeatures?.length ?? 0) > 0 || deposit.property.accessibilityNotes) && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-700">
               <p className="font-semibold text-slate-900">Accesibilidad del alojamiento</p>
-              {(property.accessibilityFeatures?.length ?? 0) > 0 && (
+              {(deposit.property.accessibilityFeatures?.length ?? 0) > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
-                  {property.accessibilityFeatures!.map((feature) => <span key={feature} className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-700 ring-1 ring-slate-200">{feature}</span>)}
+                  {deposit.property.accessibilityFeatures!.map((feature) => <span key={feature} className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-700 ring-1 ring-slate-200">{feature}</span>)}
                 </div>
               )}
-              {property.accessibilityNotes && <p className="mt-1.5">{property.accessibilityNotes}</p>}
+              {deposit.property.accessibilityNotes && <p className="mt-1.5">{deposit.property.accessibilityNotes}</p>}
             </div>
           )}
         </div>
       </section>
 
-      {isProtected && (
+      {isProtected && detail && (
         <>
           <GuestPaymentFlow
-            id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
-            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
-            fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
+            id={detail.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
+            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={propertyLabel} guestName={guestName || detail.guestName}
+            fundTxHash={detail.escrowRecord?.fundTxHash} releaseTxHash={detail.escrowRecord?.releaseTxHash}
           />
           {deposit.status !== "RELEASED" && (
             <ArrivalEvidenceCard
-              depositId={deposit.id} status={deposit.status} checkInAt={deposit.checkInAt}
+              depositId={detail.id} status={deposit.status} checkInAt={deposit.checkInAt}
               checkedInAt={deposit.checkedInAt} arrivalEvidenceEndsAt={deposit.arrivalEvidenceEndsAt}
-              windowHours={property.arrivalEvidenceWindowHours} initialItems={deposit.arrivalEvidence}
+              windowHours={privateProperty?.arrivalEvidenceWindowHours} initialItems={detail.arrivalEvidence}
             />
           )}
         </>
       )}
 
-      {deposit.status === "CLAIM_PROPOSED" && deposit.latestClaim && (
+      {isProtected && !detail && (
+        <div className="space-y-3">
+          <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para ver y gestionar tu depósito.</p>
+          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
+        </div>
+      )}
+
+      {deposit.status === "CLAIM_PROPOSED" && detail && claim && (
         <GuestClaimResponseCard
-          depositId={deposit.id} depositAmount={deposit.amount} currency={deposit.currency}
-          claim={deposit.latestClaim} hostEvidenceCount={deposit.evidenceSummary?.byStage?.CHECKOUT_CLAIM ?? 0}
+          depositId={detail.id} depositAmount={deposit.amount} currency={deposit.currency}
+          claim={claim} hostEvidenceCount={detail.evidenceSummary?.byStage?.CHECKOUT_CLAIM ?? 0}
           onResolved={(nextStatus) => setDeposit((prev) => (prev ? { ...prev, status: nextStatus } : prev))}
         />
+      )}
+
+      {deposit.status === "CLAIM_PROPOSED" && !detail && (
+        <div className="space-y-3">
+          <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para revisar el reclamo y responder.</p>
+          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
+        </div>
       )}
 
       {!isPostOnboarding && (
@@ -210,19 +243,29 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         </div>
       )}
 
-      {!isPostOnboarding && step === 3 && (
+      {!isPostOnboarding && step === 3 && detail && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
-            Sesión verificada como <span className="font-semibold">{authUser?.email ?? guestEmail}</span>.
+            Sesión verificada como <span className="font-semibold">{authUser?.email ?? detail.guestEmail}</span>.
           </div>
           <GuestPaymentFlow
-            id={deposit.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
-            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={property.name} guestName={guestName || deposit.guestName}
-            fundTxHash={deposit.escrowRecord?.fundTxHash} releaseTxHash={deposit.escrowRecord?.releaseTxHash}
-            onFunded={(updated) => setDeposit((prev) => prev ? {
-              ...prev, status: updated.status, reviewDeadlineAt: updated.reviewDeadlineAt ?? prev.reviewDeadlineAt,
-              escrowRecord: { fundTxHash: updated.fundTxHash ?? prev.escrowRecord?.fundTxHash ?? null, releaseTxHash: updated.releaseTxHash ?? prev.escrowRecord?.releaseTxHash ?? null },
-            } : prev)}
+            id={detail.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
+            reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={propertyLabel} guestName={guestName || detail.guestName}
+            fundTxHash={detail.escrowRecord?.fundTxHash} releaseTxHash={detail.escrowRecord?.releaseTxHash}
+            onFunded={(updated) => setDeposit((prev) => {
+              if (!prev) return prev;
+              const current = prev.authenticatedDetail;
+              return {
+                ...prev, status: updated.status, reviewDeadlineAt: updated.reviewDeadlineAt ?? prev.reviewDeadlineAt,
+                authenticatedDetail: current ? {
+                  ...current,
+                  escrowRecord: {
+                    fundTxHash: updated.fundTxHash ?? current.escrowRecord?.fundTxHash ?? null,
+                    releaseTxHash: updated.releaseTxHash ?? current.escrowRecord?.releaseTxHash ?? null,
+                  },
+                } : current,
+              };
+            })}
           />
         </div>
       )}

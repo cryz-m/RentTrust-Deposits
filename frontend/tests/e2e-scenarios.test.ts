@@ -101,6 +101,7 @@ test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves s
   await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "KEYS", claimedAmount: 200, reason: "Lost smart key", evidenceFileIds: [hostEv.id] }, { db: store });
   const disputed = await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "DISPUTE", note: "Key was left in lockbox", evidenceFileIds: [guestEv.id] }, deps);
   assert.equal((disputed.deposit as { status: string }).status, "DISPUTE_OPEN");
+  await store.depositRequest.update({ where: { id: depositId }, data: { assignedMediatorId: "med_1" } });
 
   const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 75, guestAmount: 425, justification: "Shared responsibility for lockbox" }, deps);
   assert.equal((resolved.deposit as { status: string }).status, "RESOLVED_SPLIT");

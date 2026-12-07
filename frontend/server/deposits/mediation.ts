@@ -1,5 +1,6 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -13,7 +14,7 @@ type Party = { id: string; email: string; name?: string | null; stellarPublicKey
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; claimedAmount: unknown; reason: string; status: string; guestResponseNote: string | null; resolvedHostAmount?: unknown; resolvedGuestAmount?: unknown; mediatorResolutionNote?: string | null; createdAt: Date | string };
 type DepositData = {
-  id: string; publicSlug: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown; currency: string; status: DepositStatus;
+  id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; currency: string; status: DepositStatus;
   property?: { id: string; name: string } | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
   evidenceFiles?: Array<{ id: string; stage: string; originalFilename: string | null; notes: string | null }>; claimsDisputes: ClaimData[];
 };
@@ -38,10 +39,10 @@ export interface MediationDeps extends EscrowTxDeps {
 
 const getDb = async (deps?: MediationDeps) => deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<MediationDeps["db"]>);
 
-export async function listDisputesForMediator(deps?: MediationDeps) {
+export async function listDisputesForMediator(mediatorId: string, deps?: MediationDeps) {
   const db = await getDb(deps);
   return db.depositRequest.findMany({
-    where: { status: { in: MEDIATION_STATUSES } },
+    where: { status: { in: MEDIATION_STATUSES }, assignedMediatorId: mediatorId },
     include: { property: true, host: true, guest: true, escrowRecord: true, evidenceFiles: { orderBy: { createdAt: "asc" } }, claimsDisputes: { orderBy: { createdAt: "desc" } } },
     orderBy: { updatedAt: "desc" },
   });
@@ -59,6 +60,7 @@ export async function resolveDisputeSplit(
   const db = await getDb(deps);
   const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1 } } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
+  if (!isAdminAssignedToCase(mediatorId, deposit.assignedMediatorId)) throw new EscrowServiceError("Forbidden.", 403);
   if (!deposit.escrowRecord) throw new EscrowServiceError("Escrow record not found for deposit.", 409);
   if (!canTransitionDepositStatus(deposit.status, "RESOLVED_SPLIT")) throw new EscrowServiceError(`Cannot resolve dispute in status ${deposit.status}.`, 409);
   if (Math.abs(hostAmount + guestAmount - Number(deposit.amount)) >= 0.0001) throw new EscrowServiceError("Split amounts must equal the total deposit amount.", 400);
@@ -85,7 +87,12 @@ export async function resolveDisputeSplit(
   const updatedClaim = claim ? await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", mediatorId, mediatorResolutionNote: trimmedJustification, resolvedHostAmount: hostAmount, resolvedGuestAmount: guestAmount, resolvedAt: now } }) : null;
   const updatedDeposit = await transitionStatus({
     depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId: mediatorId, actorRole: mediatorRole, eventType: "DISPUTE_RESOLVED_SPLIT",
-    metadata: { claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash, hostAmount, guestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, justification: trimmedJustification, hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null },
+    metadata: {
+      claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash,
+      hostAmount, guestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld,
+      justificationProvided: true, justificationLength: trimmedJustification.length,
+      hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null,
+    },
   });
 
   const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent }).summaryText;

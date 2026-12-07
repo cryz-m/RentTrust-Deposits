@@ -4,10 +4,12 @@ import { classifyStayLength } from "../server/deposits/stay-policy.ts";
 import { createDepositLink, DepositCreateError, generatePublicSlug, type DepositCreateDeps } from "../server/deposits/create.ts";
 import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
+const FIXED_NOW = new Date("2026-06-01T00:00:00.000Z");
+
 function createHarness(hostId = "host_1", isActive = true, onboarding = completeOnboarding()) {
   const deposits: Record<string, unknown>[] = [];
   const audits: Record<string, unknown>[] = [];
-  const deps: DepositCreateDeps = { db: {
+  const deps: DepositCreateDeps = { now: () => FIXED_NOW, db: {
     property: {
       findUnique: async ({ where }) =>
         where.id === "prop_1"
@@ -26,8 +28,17 @@ function createHarness(hostId = "host_1", isActive = true, onboarding = complete
   return { deposits, audits, deps };
 }
 
-test("generatePublicSlug builds URL-safe <prefix>-<6hex> slugs", () => {
-  assert.match(generatePublicSlug("Villa Sofía & Spa!"), /^villa-sofia-spa-[0-9a-f]{6}$/);
+test("generatePublicSlug builds URL-safe slugs with at least 128 bits of entropy", () => {
+  const slug = generatePublicSlug("Villa Sofía & Spa!");
+  assert.match(slug, /^villa-sofia-spa-[0-9a-f]{32}$/);
+  const entropyHex = slug.slice(slug.lastIndexOf("-") + 1);
+  assert.equal(entropyHex.length * 4, 128);
+});
+
+test("generatePublicSlug does not reuse slugs across calls", () => {
+  const slugs = new Set(Array.from({ length: 100 }, () => generatePublicSlug("Casa Pacífico")));
+  assert.equal(slugs.size, 100);
+  for (const slug of slugs) assert.match(slug, /^casa-pacifico-[0-9a-f]{32}$/);
 });
 
 test("createDepositLink validates input, computes reviewDeadlineAt, and logs audit", async () => {
@@ -37,6 +48,7 @@ test("createDepositLink validates input, computes reviewDeadlineAt, and logs aud
   assert.equal(dep.status, "PENDING_FUND");
   assert.equal(dep.guestEmail, "guest@example.com");
   assert.equal((dep.reviewDeadlineAt as Date).toISOString(), "2026-06-07T11:00:00.000Z");
+  assert.equal((dep.publicSlugExpiresAt as Date).toISOString(), "2026-08-30T00:00:00.000Z");
   assert.equal(audits[0]?.eventType, "DEPOSIT_LINK_CREATED");
   await assert.rejects(() => createDepositLink("host_1", { ...base, amount: 0 }, deps), DepositCreateError);
   await assert.rejects(() => createDepositLink("host_1", { ...base, guestEmail: "bad" }, deps), DepositCreateError);

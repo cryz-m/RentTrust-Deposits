@@ -1,6 +1,7 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { computeEscrowFees } from "../../lib/escrow-fees.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import {
   COMPLIANCE_AUDIT_EVENTS,
   recordComplianceAudit,
@@ -30,7 +31,7 @@ export type EscrowData = {
   releasedToGuestAmount: unknown; resolvedAt: Date | null; [key: string]: unknown;
 };
 export type DepositData = {
-  id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown;
+  id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown;
   status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
 };
 
@@ -87,7 +88,9 @@ export async function approveAndReleaseDeposit(
   const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
 
-  const authorized = isAutoRelease === true || actorRole === "ADMIN_MEDIATOR" || (actorRole === "HOST" && actorId === deposit.hostId);
+  const authorized = isAutoRelease === true
+    || (actorRole === "ADMIN_MEDIATOR" && isAdminAssignedToCase(actorId, deposit.assignedMediatorId))
+    || (actorRole === "HOST" && actorId === deposit.hostId);
   if (!authorized) throw new EscrowServiceError("Forbidden.", 403);
 
   const compliancePaused = deps?.isComplianceKillSwitchEnabled ?? (() => isComplianceKillSwitchEnabled());

@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
-import { resolveDisputeSplit, type MediationDeps } from "../server/deposits/mediation.ts";
+import { listDisputesForMediator, resolveDisputeSplit, type MediationDeps } from "../server/deposits/mediation.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
-function createHarness() {
+function createHarness(assignedMediatorId: string | null = "m_1") {
   const tw = createEscrowTestDeps({ platformFeePercent: 1, balance: 200 });
   const claim = { id: "cl_1", claimedAmount: "70.000000", reason: "Damaged sofa", status: "DISPUTED", guestResponseNote: "Pre-existing stain", createdAt: new Date("2026-06-01T12:00:00Z") };
   const escrow = { id: "esc_1", contractId: "C_1", approverAddress: tw.userKey("h_1").publicKey(), serviceProviderAddress: tw.userKey("g_1").publicKey(), disputeResolverAddress: tw.platform.disputeResolver.publicKey(), releaseTxHash: null as string | null } as Record<string, unknown> & { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null };
-  const deposit = { id: "dep_1", publicSlug: "slug-1", hostId: "h_1", guestId: "g_1", guestEmail: "guest@test.com", amount: "200.000000", currency: "USDC", status: "DISPUTE_OPEN" as const, host: { id: "h_1", email: "host@test.com", stellarPublicKey: null }, guest: { id: "g_1", email: "guest@test.com", stellarPublicKey: null }, escrowRecord: escrow, claimsDisputes: [claim] };
+  const deposit = { id: "dep_1", publicSlug: "slug-1", hostId: "h_1", guestId: "g_1", assignedMediatorId, guestEmail: "guest@test.com", amount: "200.000000", currency: "USDC", status: "DISPUTE_OPEN" as const, host: { id: "h_1", email: "host@test.com", stellarPublicKey: null }, guest: { id: "g_1", email: "guest@test.com", stellarPublicKey: null }, escrowRecord: escrow, claimsDisputes: [claim] };
   const payouts: Array<{ amountUsd: number; destinationPublicKey: string }> = [];
   const transitions: Array<{ toStatus: string; eventType?: string }> = [];
   const deps: MediationDeps = {
@@ -39,4 +39,33 @@ test("resolves valid split, initiates host and guest payouts, and transitions to
   // 197.4 distributable split 25% / 75%.
   assert.deepEqual(payouts, [{ amountUsd: 49.35, destinationPublicKey: tw.userKey("h_1").publicKey() }, { amountUsd: 148.05, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "DISPUTE_RESOLVED_SPLIT" });
+});
+
+test("mediator cannot resolve a case assigned to another mediator or an unassigned case", async () => {
+  const otherCase = createHarness("m_2");
+  await assert.rejects(
+    () => resolveDisputeSplit({ depositRequestId: "dep_1", mediatorId: "m_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 50, guestAmount: 150, justification: "Split" }, otherCase.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+  );
+  const unassigned = createHarness(null);
+  await assert.rejects(
+    () => resolveDisputeSplit({ depositRequestId: "dep_1", mediatorId: "m_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 50, guestAmount: 150, justification: "Split" }, unassigned.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+  );
+});
+
+test("mediation list only queries cases assigned to the requesting mediator", async () => {
+  const findManyArgs: Record<string, unknown>[] = [];
+  const deps: MediationDeps = {
+    db: {
+      depositRequest: {
+        findMany: async (args) => { findManyArgs.push(args); return []; },
+        findUnique: async () => null,
+      },
+      escrowRecord: { update: async ({ data }) => data as never },
+      claimDispute: { update: async ({ data }) => data as never },
+    },
+  };
+  assert.deepEqual(await listDisputesForMediator("m_1", deps), []);
+  assert.equal((findManyArgs[0]?.where as { assignedMediatorId?: string }).assignedMediatorId, "m_1");
 });

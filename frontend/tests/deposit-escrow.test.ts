@@ -7,15 +7,20 @@ import { EscrowServiceError, deployDepositEscrow, fundDepositEscrow, type Escrow
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
+type HarnessProperty = OnboardingPropertySnapshot & { name: string };
+
 function createHarness(
   status: DepositStatus = "DRAFT",
   withEscrow = false,
-  property: OnboardingPropertySnapshot & { name: string } = { name: "Villa Azul", ...completeOnboarding() },
+  third: string | null | HarnessProperty = null,
 ) {
+  const assignedMediatorId = typeof third === "string" ? third : null;
+  const property: HarnessProperty =
+    third && typeof third === "object" ? third : { name: "Villa Azul", ...completeOnboarding() };
   const auditEvents: Array<Record<string, unknown>> = [];
   const tw = createEscrowTestDeps();
   const deposit = {
-    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250.000000", currency: "USDC", status,
+    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", assignedMediatorId, amount: "250.000000", currency: "USDC", status,
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
     property,
@@ -152,5 +157,21 @@ test("deploying and funding are blocked when the host onboarding gate is incompl
   await assert.rejects(
     () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, fundDeps),
     (error: unknown) => error instanceof EscrowServiceError && error.status === 422 && /onboarding is incomplete/i.test(error.message),
+  );
+});
+
+test("admin mediator actions are limited to cases explicitly assigned to them", async () => {
+  const assigned = createHarness("DRAFT", false, "med_1");
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_2", actorRole: "ADMIN_MEDIATOR" }, assigned.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+  );
+  const deployed = await deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_1", actorRole: "ADMIN_MEDIATOR" }, assigned.deps);
+  assert.equal(deployed.escrow.contractId, "CESCROWTEST");
+
+  const unassigned = createHarness("DRAFT", false, null);
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_1", actorRole: "ADMIN_MEDIATOR" }, unassigned.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
   );
 });
