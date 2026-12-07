@@ -5,6 +5,7 @@ import {
   type OnboardingPropertySnapshot,
 } from "../../lib/property-onboarding.ts";
 import { TrustlessWorkApiError } from "../../lib/trustless-work.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { DepositHoldError } from "../compliance/holds.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
@@ -38,7 +39,8 @@ type DepositParty = { id: string; email: string; stellarPublicKey: string | null
 type EscrowProperty = OnboardingPropertySnapshot & { name: string; reviewWindowHours?: number };
 type EscrowRecordData = { id: string; depositRequestId: string; contractId: string; engagementId: string; deployTxHash: string | null; fundTxHash: string | null; [key: string]: unknown };
 type DepositWithRelations = {
-  id: string; publicSlug: string; hostId: string; guestId: string | null; amount: unknown; currency: string; status: DepositStatus;
+  id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null;
+  amount: unknown; currency: string; status: DepositStatus;
   stayLengthDays?: number | null; stayReviewStatus?: string | null;
   host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: EscrowProperty | null;
 };
@@ -62,7 +64,9 @@ async function resolveCtx(depositRequestId: string, actorId: string, actorRole: 
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EscrowDeps["db"]>);
   const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, property: { include: { documents: true } } } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
-  const allowed = actorRole === "ADMIN_MEDIATOR" || (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
+  const allowed = actorRole === "ADMIN_MEDIATOR"
+    ? isAdminAssignedToCase(actorId, deposit.assignedMediatorId)
+    : (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
   if (!allowed) throw new EscrowServiceError("Forbidden.", 403);
   return {
     db, deposit,

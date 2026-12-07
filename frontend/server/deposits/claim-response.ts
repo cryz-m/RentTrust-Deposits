@@ -1,4 +1,5 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -10,7 +11,7 @@ export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
-type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
+type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
   depositRequestId: string; actorId: string; actorEmail?: string | null; actorRole: EscrowActorRole;
@@ -44,6 +45,7 @@ export async function respondToPartialClaim(
   const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1 } } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
   if (actorRole === "GUEST" && deposit.guestId !== actorId && (!actorEmail || deposit.guestEmail.toLowerCase() !== actorEmail.trim().toLowerCase())) throw new EscrowServiceError("Forbidden.", 403);
+  if (actorRole === "ADMIN_MEDIATOR" && !isAdminAssignedToCase(actorId, deposit.assignedMediatorId)) throw new EscrowServiceError("Forbidden.", 403);
   if (deposit.status !== "CLAIM_PROPOSED") throw new EscrowServiceError(`Cannot respond to claim in status ${deposit.status}.`, 409);
 
   const claim = deposit.claimsDisputes[0];

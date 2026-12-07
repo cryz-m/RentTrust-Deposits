@@ -79,6 +79,7 @@ export interface DepositViewRecord {
   reviewDeadlineAt?: Date | string | null;
   hostId: string;
   guestId?: string | null;
+  assignedMediatorId?: string | null;
   guestEmail: string;
   guestName?: string | null;
   reservationCode?: string | null;
@@ -208,7 +209,7 @@ export function buildDepositResponse(record: DepositViewRecord, viewer: DepositV
   if (!viewer) return deposit;
   const authorized = canActorAccessDeposit(
     { id: viewer.userId, role: viewer.role, email: viewer.email },
-    { hostId: record.hostId, guestId: record.guestId ?? null, guestEmail: record.guestEmail },
+    { hostId: record.hostId, guestId: record.guestId ?? null, guestEmail: record.guestEmail, assignedMediatorId: record.assignedMediatorId ?? null },
   );
   return authorized ? { ...deposit, authenticatedDetail: buildAuthenticatedDepositDetail(record) } : deposit;
 }

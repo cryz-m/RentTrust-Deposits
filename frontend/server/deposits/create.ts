@@ -4,6 +4,7 @@ import {
   formatOnboardingBlockers,
   type OnboardingPropertySnapshot,
 } from "../../lib/property-onboarding.ts";
+import { getPublicSlugExpiresAt } from "./public-link.ts";
 import { classifyStayLength } from "./stay-policy.ts";
 
 export interface CreateDepositInput {
@@ -14,12 +15,13 @@ export interface DepositPropertyRow extends OnboardingPropertySnapshot {
   id: string; hostId: string; name: string; currency: string; reviewWindowHours: number; isActive: boolean;
 }
 export interface DepositRequestRow {
-  id: string; publicSlug: string; propertyId: string; hostId: string; guestEmail: string;
+  id: string; publicSlug: string; publicSlugExpiresAt?: Date | string | null; propertyId: string; hostId: string; guestEmail: string;
   guestName: string | null; reservationCode: string | null; amount: unknown; currency: string; status: string;
   checkInAt: Date | string; checkoutAt: Date | string; reviewDeadlineAt: Date | string | null;
   stayLengthDays?: number; stayReviewStatus?: string; createdAt?: Date | string; [key: string]: unknown;
 }
 export interface DepositCreateDeps {
+  now?: () => Date;
   db?: {
     property: {
       findUnique(args: { where: { id: string }; include?: { documents: true } }): Promise<DepositPropertyRow | null>;
@@ -88,9 +90,10 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
 
   const reviewDeadlineAt = new Date(checkoutAt.getTime() + property.reviewWindowHours * 3600_000);
   const publicSlug = generatePublicSlug(property.name);
+  const publicSlugExpiresAt = getPublicSlugExpiresAt(deps?.now ? deps.now() : new Date());
   const deposit = await db.depositRequest.create({
     data: {
-      publicSlug, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
+      publicSlug, publicSlugExpiresAt, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
       reservationCode: cleanOptional(input.reservationCode), amount, currency: property.currency,
       status: "PENDING_FUND", checkInAt, checkoutAt, reviewDeadlineAt, notes: cleanOptional(input.notes),
       stayLengthDays: stay.days,
@@ -102,7 +105,7 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
       depositRequestId: deposit.id, actorId: hostId, actorRole: "HOST", eventType: "DEPOSIT_LINK_CREATED",
       toStatus: "PENDING_FUND",
       metadata: {
-        publicSlug, propertyId: property.id, amount,
+        publicSlug, publicSlugExpiresAt, propertyId: property.id, amount,
         stayLengthDays: stay.days,
         stayClassification: stay.classification,
         stayReviewStatus: stay.reviewRequired ? "PENDING_REVIEW" : "NOT_REQUIRED",

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isAdminAssignedToCase } from "@/server/auth/case-access";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { prisma } from "@/server/db";
 import { FEE_ABSORPTION_POLICIES, getPaymentRailProvider, PAYMENT_METHODS, type FeeAbsorptionPolicy, type PaymentMethod } from "@/server/payments/rail-provider";
@@ -15,13 +16,27 @@ export async function POST(request: Request) {
 
   const deposit = await prisma.depositRequest.findUnique({ where: { id: depositRequestId }, include: { guest: { select: { stellarPublicKey: true } } } });
   if (!deposit) return NextResponse.json({ error: "Deposit request not found." }, { status: 404 });
-  const isParticipant = session.role === "ADMIN_MEDIATOR" || deposit.hostId === session.userId || deposit.guestId === session.userId || deposit.guestEmail.toLowerCase() === session.email.toLowerCase();
+  const isParticipant = session.role === "ADMIN_MEDIATOR"
+    ? isAdminAssignedToCase(session.userId, deposit.assignedMediatorId)
+    : deposit.hostId === session.userId || deposit.guestId === session.userId || deposit.guestEmail.toLowerCase() === session.email.toLowerCase();
   if (!isParticipant) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
   const provider = getPaymentRailProvider();
   const amountUsd = Number(deposit.amount);
   const feeEstimate = provider.estimateFees({ amountUsd, method, policy: feePolicy });
   const intent = await provider.createDepositIntent({ depositRequestId: deposit.id, amountUsd, method, policy: feePolicy, guestPublicKey: deposit.guest?.stellarPublicKey ?? session.stellarPublicKey ?? undefined });
+
+  if (session.role === "ADMIN_MEDIATOR") {
+    await prisma.auditEvent.create({
+      data: {
+        depositRequestId: deposit.id,
+        actorId: session.userId,
+        actorRole: session.role,
+        eventType: "ADMIN_PAYMENT_INTENT_CREATED",
+        metadata: { method, feePolicy, route: "payments_intent" },
+      },
+    });
+  }
 
   return NextResponse.json({ intent, feeEstimate });
 }
