@@ -94,6 +94,29 @@ export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike =
   return (await res.json()) as HorizonAccount;
 }
 
+const HORIZON_TX_ATTEMPTS = 5;
+const HORIZON_TX_RETRY_MS = 1_000;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Confirms a submitted transaction on Horizon. Fails closed unless Horizon reports
+ * `successful: true`; a hash that Trustless Work returned is not proof that the envelope succeeded.
+ * Horizon can lag the submit response, so 404s are polled briefly.
+ */
+export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: FetchLike = fetch): Promise<void> {
+  for (let attempt = 0; attempt < HORIZON_TX_ATTEMPTS; attempt++) {
+    const res = await fetchFn(`${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`);
+    if (res.ok) {
+      const payload = (await res.json()) as { successful?: unknown };
+      if (payload.successful === true) return;
+      throw new Error(`Transaction ${txHash} failed on Horizon (successful: ${String(payload.successful)}).`);
+    }
+    if (res.status !== 404) throw new Error(`Horizon transaction lookup failed (${res.status}) for ${txHash}.`);
+    if (attempt < HORIZON_TX_ATTEMPTS - 1) await sleep(HORIZON_TX_RETRY_MS);
+  }
+  throw new Error(`Transaction ${txHash} was not found on Horizon after ${HORIZON_TX_ATTEMPTS} attempts.`);
+}
+
 export async function submitToHorizon(signedXdr: string, fetchFn: FetchLike = fetch): Promise<{ hash: string }> {
   const res = await fetchFn(`${getHorizonUrl()}/transactions`, {
     method: "POST",
