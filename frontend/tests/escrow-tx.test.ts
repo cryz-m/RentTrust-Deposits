@@ -32,6 +32,22 @@ const innerOf = (signedXdr: unknown) => {
   return envelope;
 };
 
+/** Wraps the harness signer so a test can inspect the exact envelope that was signed and submitted. */
+function captureSigned(tw: ReturnType<typeof createEscrowTestDeps>) {
+  let signedXdr = "";
+  const signXdr = async (userId: string, xdr: string) => {
+    const signed = await tw.deps.signXdr(userId, xdr);
+    signedXdr = signed.signedXdr;
+    return signed;
+  };
+  return {
+    signXdr,
+    xdr: () => signedXdr,
+    hash: () => hex(innerOf(signedXdr).hash()),
+    feeBumpHash: (sponsor: Keypair) => hex(TransactionBuilder.buildFeeBumpTransaction(sponsor, "100", innerOf(signedXdr), Networks.TESTNET).hash()),
+  };
+}
+
 test("a sponsored deploy goes through the TW helper with the inner XDR and returns its contract id", async () => {
   const sponsor = Keypair.random();
   await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
@@ -132,6 +148,230 @@ test("a simulated deploy goes through the TW helper with the inner XDR and never
     assert.equal(sentXdr.length, 1);
     assert.equal(innerOf(sentXdr[0]).source, host);
     assert.match(res.txHash, /^[a-f0-9]{64}$/);
+    assert.match(String(res.contractId), /^C[A-F0-9]{55}$/);
+  });
+});
+
+test("a lost sponsored submit response is reconciled by the inner hash Horizon confirms", async () => {
+  const sponsor = Keypair.random();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
+    const tw = createEscrowTestDeps();
+    const signed = captureSigned(tw);
+    const host = tw.userKey("host_1").publicKey();
+    const submitError = new Error("socket hang up");
+    const verified: string[] = [];
+    let feeBumpXdr = "";
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      signXdr: signed.signXdr,
+      submitFeeBumpXdr: async (xdr) => {
+        feeBumpXdr = xdr;
+        throw submitError;
+      },
+      verifyTx: async (txHash) => {
+        verified.push(txHash);
+      },
+    };
+
+    const res = await executeEscrowTx(
+      { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(host, "fundEscrow"), signer: { kind: "user", userId: "host_1" } },
+      deps,
+    );
+
+    assert.ok(TransactionBuilder.fromXDR(feeBumpXdr, Networks.TESTNET) instanceof FeeBumpTransaction, "the sponsored path submitted a fee-bump envelope");
+    assert.deepEqual(verified, [signed.hash()], "reconciliation looks up the inner hash, not the fee-bump hash");
+    assert.equal(res.txHash, signed.hash(), "the inner hash is the one Horizon indexed");
+    assert.equal(res.contractId, null);
+    assert.deepEqual(tw.calls, [], "recovery never resubmits through Trustless Work");
+  });
+});
+
+test("a sponsored submit that Horizon cannot confirm keeps the original submit error", async () => {
+  const sponsor = Keypair.random();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
+    const tw = createEscrowTestDeps();
+    const host = tw.userKey("host_1").publicKey();
+    const submitError = new Error("socket hang up");
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      submitFeeBumpXdr: async () => {
+        throw submitError;
+      },
+      verifyTx: async () => {
+        throw new Error("Horizon: transaction not found.");
+      },
+    };
+
+    await assert.rejects(
+      executeEscrowTx(
+        { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(host, "fundEscrow"), signer: { kind: "user", userId: "host_1" } },
+        deps,
+      ),
+      (error: unknown) => error === submitError,
+      "the submit error wins over the verification error",
+    );
+  });
+});
+
+test("a lost Trustless Work send response is reconciled by the inner hash for a live non-deploy operation", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined }, async () => {
+    const tw = createEscrowTestDeps();
+    const signed = captureSigned(tw);
+    const guest = tw.userKey("guest_1").publicKey();
+    const submitError = new Error("fetch failed");
+    const verified: string[] = [];
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      signXdr: signed.signXdr,
+      trustlessWork: {
+        sendTransaction: async () => {
+          throw submitError;
+        },
+      } as unknown as EscrowTwClient,
+      verifyTx: async (txHash) => {
+        verified.push(txHash);
+      },
+    };
+
+    const res = await executeEscrowTx(
+      { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(guest, "fundEscrow"), signer: { kind: "user", userId: "guest_1" } },
+      deps,
+    );
+
+    assert.equal(tw.bumps.length, 0, "without a sponsor no fee-bump envelope is built");
+    assert.deepEqual(verified, [signed.hash()]);
+    assert.equal(res.txHash, signed.hash());
+    assert.equal(res.contractId, null);
+  });
+});
+
+test("a Trustless Work send that Horizon cannot confirm keeps the original submit error", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined }, async () => {
+    const tw = createEscrowTestDeps();
+    const guest = tw.userKey("guest_1").publicKey();
+    const submitError = new Error("fetch failed");
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      trustlessWork: {
+        sendTransaction: async () => {
+          throw submitError;
+        },
+      } as unknown as EscrowTwClient,
+      verifyTx: async () => {
+        throw new Error("Horizon: transaction not found.");
+      },
+    };
+
+    await assert.rejects(
+      executeEscrowTx(
+        { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(guest, "fundEscrow"), signer: { kind: "user", userId: "guest_1" } },
+        deps,
+      ),
+      (error: unknown) => error === submitError,
+      "the submit error wins over the verification error",
+    );
+  });
+});
+
+test("a simulated send failure propagates and never triggers reconciliation", async () => {
+  const sponsor = Keypair.random();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
+    const tw = createEscrowTestDeps();
+    const host = tw.userKey("host_1").publicKey();
+    const sendError = new Error("simulated send failed");
+    let feeBumpSubmits = 0;
+    let verifications = 0;
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      trustlessWork: {
+        sendTransaction: async () => {
+          throw sendError;
+        },
+      } as unknown as EscrowTwClient,
+      submitFeeBumpXdr: async () => {
+        feeBumpSubmits++;
+        return { hash: "never-submitted" };
+      },
+      verifyTx: async () => {
+        verifications++;
+      },
+    };
+
+    await assert.rejects(
+      executeEscrowTx(
+        { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(host, "fundEscrow", "simulated"), signer: { kind: "user", userId: "host_1" } },
+        deps,
+      ),
+      (error: unknown) => error === sendError,
+      "the simulated error propagates unchanged",
+    );
+    assert.equal(verifications, 0, "a simulated run has no ledger to reconcile against");
+    assert.equal(feeBumpSubmits, 0, "a simulated run never reaches Horizon");
+  });
+});
+
+test("a simulated non-deploy operation reports the inner hash, never the unsent fee-bump hash", async () => {
+  const sponsor = Keypair.random();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
+    const tw = createEscrowTestDeps();
+    const signed = captureSigned(tw);
+    const host = tw.userKey("host_1").publicKey();
+    const simulated = new TrustlessWorkClient({ apiKey: "" });
+    const sentXdr: string[] = [];
+    const trustlessWork: EscrowTwClient = {
+      sendTransaction: (input: SendTransactionInput & { txHash: string }): Promise<SentTransactionResponse> => {
+        sentXdr.push(input.signedXdr);
+        return simulated.sendTransaction(input);
+      },
+    } as unknown as EscrowTwClient;
+    let verifications = 0;
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      trustlessWork,
+      signXdr: signed.signXdr,
+      verifyTx: async () => {
+        verifications++;
+      },
+    };
+
+    const res = await executeEscrowTx(
+      { depositId: "dep_1", operation: "fundEscrow", tx: unsigned(host, "fundEscrow", "simulated"), signer: { kind: "user", userId: "host_1" } },
+      deps,
+    );
+
+    assert.equal(hex(innerOf(sentXdr[0]).hash()), signed.hash(), "TW received the inner signed envelope");
+    assert.equal(res.txHash, signed.hash(), "the stored hash belongs to the envelope TW received");
+    assert.notEqual(res.txHash, signed.feeBumpHash(sponsor), "the locally built fee-bump was never submitted");
+    assert.equal(verifications, 0, "a simulated run is never verified on Horizon");
+    assert.equal(res.contractId, null);
+  });
+});
+
+test("a simulated deploy stores the inner transaction hash, not a fee-bump hash", async () => {
+  const sponsor = Keypair.random();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: sponsor.secret() }, async () => {
+    const tw = createEscrowTestDeps();
+    const signed = captureSigned(tw);
+    const host = tw.userKey("host_1").publicKey();
+    const simulated = new TrustlessWorkClient({ apiKey: "" });
+    const deps: ResolvedEscrowTxDeps = {
+      ...tw.deps,
+      trustlessWork: {
+        sendTransaction: (input: SendTransactionInput & { txHash: string }): Promise<SentTransactionResponse> => simulated.sendTransaction(input),
+      } as unknown as EscrowTwClient,
+      signXdr: signed.signXdr,
+      verifyTx: async () => {
+        throw new Error("a simulated deploy has no ledger to verify");
+      },
+    };
+
+    const res = await executeEscrowTx(
+      { depositId: "dep_1", operation: "deployEscrow", tx: unsigned(host, "deployEscrow", "simulated"), signer: { kind: "user", userId: "host_1" } },
+      deps,
+    );
+
+    assert.equal(res.txHash, signed.hash(), "the stored hash is the inner envelope's hash");
+    assert.notEqual(res.txHash, signed.feeBumpHash(sponsor), "a sponsor is configured, yet deploys are never fee-bumped");
     assert.match(String(res.contractId), /^C[A-F0-9]{55}$/);
   });
 });
