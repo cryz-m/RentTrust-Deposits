@@ -44,14 +44,14 @@ En lugar de guardar ese dinero en una cuenta bancaria propia de RentTrust, el di
 
 | # | Nombre de la llave (y variable) | Analogía simple | Qué SÍ puede hacer | Qué NO puede hacer |
 | --- | --- | --- | --- | --- |
-| 1 | **Release signer** (`TRUSTLESS_WORK_RELEASE_SIGNER_SECRET`) | **El botón de devolver el depósito** | Liberar el dinero al huésped cuando el anfitrión aprueba el checkout o vence el plazo de revisión. | Cambiar quién recibe el dinero ni cambiar el monto. |
-| 2 | **Dispute resolver** (`TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET`) | **El árbitro / mediador** | Solo cuando existe una disputa abierta, firmar el reparto final (ej. 30% anfitrión, 70% huésped). | Tocar un depósito que **no** esté en disputa. |
+| 1 | **Release signer** (`TRUSTLESS_WORK_RELEASE_SIGNER_SECRET`) | **El botón de devolver el depósito** | Liberar el dinero al huésped cuando el anfitrión aprueba el checkout o vence el plazo de revisión. | Cambiar quién recibe el dinero ni el monto en una liberación normal. Sí puede abrir una disputa. |
+| 2 | **Dispute resolver** (`TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET`) | **El árbitro / mediador** | Solo cuando existe una disputa abierta, firmar el reparto final (ej. 30% anfitrión, 70% huésped). El contrato le permite pagar a **cualquier dirección**. | Mover un depósito antes de que haya una disputa abierta. |
 | 3 | **Sponsor** (`STELLAR_SPONSOR_SECRET_KEY`) | **El que paga los sellos / comisiones** | Pagar las micro-comisiones de la red Stellar y patrocinar cuentas/trustlines de USDC para que huéspedes y anfitriones nunca tengan que comprar cripto (XLM). | Tocar o mover el dinero del depósito. |
 | 4 | **Wallet app secret** (`EMBEDDED_WALLET_APP_SECRET`) | **La llave maestra (la más poderosa hoy)** | Firmar *cualquier* transacción en blockchain *como si fuera cualquier usuario* a través de Privy (`raw_sign`). | **Nada la limita** más allá de lo que puede hacer la propia billetera del usuario. |
 
 - **Por qué importa esto:**
   - Como la llave #4 puede firmar en nombre tanto del huésped como del anfitrión, **tener las 4 llaves juntas le da a la plataforma control práctico sobre todo el flujo de fondos**.
-  - Entre las llaves exclusivas del escrow (#1–#3), el **Dispute resolver (#2)** es el punto de confianza más sensible porque decide cómo se reparte el dinero en disputa.
+  - **Las llaves #1 y #2 juntas alcanzan para desviar un depósito:** la #1 abre una disputa y la #2 envía el dinero a cualquier dirección, sin firma del huésped ni del anfitrión.
   - **Cómo las protegemos:** Guardar las 4 en un gestor de secretos seguro, nunca usar copias compartidas de desarrollo en producción, tener un plan de rotación y registrar un log de auditoría cada vez que se usan.
   - La llave #4 solo deja de ser una "llave maestra de usuarios" cuando pasemos la firma al propio usuario (ver Pregunta 3).
 
@@ -69,7 +69,7 @@ En lugar de guardar ese dinero en una cuenta bancaria propia de RentTrust, el di
 - **Decisión D3a — Qué decimos hoy (Aceptada — aplica de inmediato):**
   - **Nunca usar la palabra "no custodial" / "non-custodial"** en la interfaz, marketing, términos legales ni documentación.
   - En su lugar, describir el modelo exactamente como es:
-    > *"Los depósitos se mantienen en un escrow on-chain; la plataforma no puede redirigirlos hacia sí misma."*
+    > *"Los depósitos se mantienen en un escrow on-chain; RentTrust tiene las llaves que los liberan y resuelven las disputas."*
   - Solo podremos reconsiderar este texto cuando pasemos la firma al usuario **y** los abogados confirmen la clasificación.
 - **Decisión D3b — Qué hacemos antes de Mainnet / dinero real (Propuesta — pendiente de abogados):**
   - Mantener las billeteras de servidor de Privy **únicamente para el piloto en Testnet** (dinero de prueba).
@@ -98,7 +98,7 @@ RentTrust **nunca guarda dinero fiat** (colones o dólares tradicionales en una 
 
 ### 2. El ciclo de vida de un depósito en 5 pasos
 
-1. **Crear y fondear (Deploy & Fund):** El huésped acepta los términos legales, paga por SINPE o tarjeta, y los USDC quedan bloqueados en el escrow de Trustless Work. Los roles (quién es anfitrión, quién es huésped, quién es mediador) quedan **fijos al crearse el escrow** — RentTrust no puede cambiarse a sí mismo como destinatario.
+1. **Crear y fondear (Deploy & Fund):** El huésped acepta los términos legales, paga por SINPE o tarjeta, y los USDC quedan bloqueados en el escrow de Trustless Work. Los roles (quién es anfitrión, quién es huésped, quién es mediador) quedan **fijos una vez que el escrow tiene fondos**. Eso no protege un depósito en disputa: las llaves de RentTrust todavía pueden enviarlo a cualquier dirección.
 2. **Checkout limpio (Camino feliz):** Termina la estadía sin daños. El anfitrión aprueba (`approveMilestone`) y el **Release signer** de RentTrust libera el depósito completo (menos comisiones on-chain) de vuelta al huésped. Si el anfitrión no responde antes de que venza la ventana de revisión, una tarea automática (*cron*) libera el dinero al huésped automáticamente.
 3. **Reclamo parcial por daños (Reloj de 48 horas):** Si el anfitrión reporta un daño, el huésped tiene **48 horas** para responder:
    - **El huésped acepta:** Se abre formalmente la disputa (requisito de Trustless Work para poder dividir fondos) y la plataforma ejecuta el reparto acordado.
@@ -142,12 +142,12 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 
 | # | Pregunta para abogados | Qué significa en español simple | Nuestra postura técnica actual (mientras los abogados confirman) |
 | --- | --- | --- | --- |
-| **1** | ¿El release signer, el dispute resolver y la firma en servidor cuentan como *"control, por cualquier medio"* (inciso iii)? | Aunque el dinero esté en un contrato inteligente que no podemos robar, ¿tener las llaves de liberación/árbitro + firmar por los usuarios hace que la ley diga que "controlamos" el dinero? | **Asumir que SÍ por ahora.** Un regulador mira quién puede mover los fondos en la práctica, no solo el diseño del contrato. Pasar a la Opción B (firma del usuario) reduce mucho este riesgo. |
+| **1** | ¿El release signer, el dispute resolver y la firma en servidor cuentan como *"control, por cualquier medio"* (inciso iii)? | El dinero está en un contrato inteligente, pero nuestras llaves pueden desviarlo. ¿Tener las llaves de liberación/árbitro + firmar por los usuarios hace que la ley diga que "controlamos" el dinero? | **Asumir que SÍ por ahora.** Un regulador mira quién puede mover los fondos en la práctica, no solo el diseño del contrato. Pasar a la Opción B (firma del usuario) reduce mucho este riesgo. |
 | **2** | Si pasamos a firma autorizada por el usuario (Opción B), ¿sigue aplicando el inciso ii (*transferencias de activos virtuales*) porque nuestro backend envía las transacciones? | Aunque el usuario apruebe cada firma desde su propio teléfono/sesión, ¿el hecho de que nuestro servidor reenvíe la transacción a Stellar nos sigue convirtiendo en PSAV? | **Posiblemente SÍ — deben confirmarlo abogados.** Pasar a Opción B elimina nuestra "llave maestra de usuario" (inciso iii), pero no elimina automáticamente el inciso ii. |
 | **3** | ¿Debemos inscribirnos ante SUGEF como PSAV desde ya por precaución, dado que no es una licencia? | ¿Conviene registrarnos preventivamente para que bancos, SINPE y anchors no nos cierren las puertas? | **Inclinarse por inscribirse si los abogados confirman que entramos en alcance** (o si los socios bancarios lo exigen). Habilita relaciones bancarias, aunque trae obligaciones completas de AML/KYC. |
 | **4** | ¿Necesitamos un oficial de cumplimiento dedicado, o puede la SUGEF autorizar una estructura más pequeña para nuestro volumen inicial? | ¿Un equipo pequeño en etapa piloto puede tener una estructura de cumplimiento más liviana autorizada por SUGEF en vez de contratar un oficial tiempo completo desde el día 1? | **Consultar con abogados y SUGEF.** La ley permite una estructura proporcional al riesgo autorizada por SUGEF, lo cual podría encajar con un piloto pequeño. |
 | **5** | ¿Existe ya un reglamento de CONASSIF o procedimiento de inscripción en SUGEF para PSAV, y qué monto mínimo exige KYC? | ¿A partir de cuántos dólares exactos debemos pedir cédula/identidad (KYC) al usuario? (Ojo: los US\$10,000 del art. 81 son para *registro de transacciones*, NO necesariamente el umbral de KYC). | **Planificar como si CADA depósito requiriera KYC** hasta que CONASSIF publique el umbral oficial. Diseñar KYC por niveles, topes por depósito/mes y bloqueo duro si falta KYC. |
-| **6** | ¿Cómo cumplimos la obligación legal de *congelar de inmediato* activos de personas sancionadas si el dinero ya está bloqueado en un escrow on-chain? | Si el gobierno ordena congelar hoy el depósito de una persona investigada, nuestro escrow actual en Trustless Work no tiene botón de "congelar". ¿Cómo cumplimos la ley? | **Requiere un nuevo ADR y guía legal.** Hoy no podemos congelar un escrow ya fondeado; debemos diseñar un mecanismo de retención/congelamiento AML antes de Mainnet. |
+| **6** | ¿Cómo cumplimos la obligación legal de *congelar de inmediato* activos de personas sancionadas si el dinero ya está bloqueado en un escrow on-chain? | Si el gobierno ordena congelar hoy el depósito de una persona investigada, nuestro escrow actual en Trustless Work no tiene botón de "congelar" (abrir una disputa bloquea la liberación normal, pero no lo diseñamos ni probamos como congelamiento). ¿Cómo cumplimos la ley? | **Requiere un nuevo ADR y guía legal.** Hoy no tenemos una forma probada de congelar un escrow ya fondeado; debemos diseñar un mecanismo de retención/congelamiento AML antes de Mainnet. |
 
 ---
 

@@ -34,7 +34,7 @@ A PSAV is "cualquier persona física o jurídica que, como negocio, realiza cual
 
 ### Arguments for and against
 
-- **Against PSAV status:** the escrow is an on-chain contract with roles fixed at deploy time. The platform cannot send funds to itself, and fiat never touches the platform.
+- **Against PSAV status:** the escrow is an on-chain contract whose roles are locked once it is funded, and fiat never touches the platform. This argument is weak: the platform's release signer can open a dispute and its dispute resolver can then send the funds to any address, including its own ([ADR 0001](../architecture/decisions/0001-custody-escrow-and-regulatory-classification.md#what-the-escrow-contract-allows)).
 - **For PSAV status:** "control, por cualquier medio" is wide. In practice the platform can sign as both parties (`EMBEDDED_WALLET_APP_SECRET`), decide when funds are released, and set the split in a dispute. A supervisor looks at who can move funds, not at the contract design.
 - **Not addressed by the law:** non-custodial software, smart contracts, or small-volume exemptions. Art. 15 quater leaves "el alcance de las actividades establecidas en este artículo" to the CONASSIF regulation.
 
@@ -64,7 +64,7 @@ Art. 15 quater, items a) to j), plus the paragraphs after them, require:
 | Enhanced controls for high-risk countries | h) | Not built |
 | Suspicious transaction reports, including attempts, to the UIF-ICD, kept confidential | i), j), art. 25 | No process |
 | Documented and updated risk assessment | Paragraph after the definitions | None |
-| Immediate freezing of assets of designated persons, and a ban on dealing with them | Paragraph on transfers | Not designed. Funds already in an escrow cannot be frozen by the platform today. |
+| Immediate freezing of assets of designated persons, and a ban on dealing with them | Paragraph on transfers | Not designed. The contract has no freeze function. Opening a dispute blocks `releaseFunds`, but we have not designed or tested that as a freeze. |
 | Compliance officer, or a structure SUGEF authorises instead | Risk-based paragraph | Not appointed |
 | No clients that are companies with bearer shares | Art. 16 f) | Not checked |
 

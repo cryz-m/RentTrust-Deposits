@@ -44,14 +44,14 @@ Instead of putting the guest's deposit into RentTrust's own bank account, the mo
 
 | # | Key name (and env var) | Everyday analogy | What it CAN do | What it CANNOT do |
 | --- | --- | --- | --- | --- |
-| 1 | **Release signer** (`TRUSTLESS_WORK_RELEASE_SIGNER_SECRET`) | **The "return deposit" button** | Release the deposit back to the guest once the host approves checkout or the review window expires. | Change who receives the money or change the amount. |
-| 2 | **Dispute resolver** (`TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET`) | **The referee / judge** | Only when a deposit is actively disputed, sign the final split (e.g., 30% to host, 70% to guest). | Touch any deposit that is **not** in dispute. |
+| 1 | **Release signer** (`TRUSTLESS_WORK_RELEASE_SIGNER_SECRET`) | **The "return deposit" button** | Release the deposit back to the guest once the host approves checkout or the review window expires. | Change who receives the money or the amount in a normal release. It can open a dispute. |
+| 2 | **Dispute resolver** (`TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET`) | **The referee / judge** | Only when a deposit is actively disputed, sign the final split (e.g., 30% to host, 70% to guest). The contract lets it pay **any address**. | Move a deposit before a dispute is open. |
 | 3 | **Sponsor** (`STELLAR_SPONSOR_SECRET_KEY`) | **The one who pays postage stamps** | Pay tiny Stellar network fees (gas) and sponsor new accounts/USDC trustlines so guests and hosts never need to buy crypto (XLM). | Touch or move the deposit money itself. |
 | 4 | **Wallet app secret** (`EMBEDDED_WALLET_APP_SECRET`) | **The master key (most powerful today)** | Sign *any* blockchain transaction as *any* user through Privy (`raw_sign`). | **Nothing limits it** beyond what a user's own wallet can do. |
 
 - **Why this matters:**
   - Because key #4 can sign on behalf of both the guest and the host, **holding all 4 keys together gives the platform huge power over the entire money flow**.
-  - Among the escrow-only keys (#1–#3), the **Dispute resolver (#2)** is the most sensitive trust point because it decides how disputed money is split.
+  - **Keys #1 and #2 together are enough to redirect a deposit:** #1 opens a dispute and #2 sends the money to any address, with no signature from the guest or the host.
   - **How we protect them:** Store all 4 in a proper secret manager, never use shared developer copies in production, maintain a key-rotation plan, and write an audit log every time a key is used.
   - Key #4 only stops being a "master user-signing key" once we move signing to the user (see Question 3 below).
 
@@ -69,7 +69,7 @@ Instead of putting the guest's deposit into RentTrust's own bank account, the mo
 - **Decision D3a — What we say today (Accepted — effective immediately):**
   - **Never use the word "non-custodial"** in the app UI, marketing, terms, or docs.
   - Instead, state the exact factual truth:
-    > *"Deposits are held in an on-chain escrow; the platform cannot redirect them to itself."*
+    > *"Deposits are held in an on-chain escrow; RentTrust holds the keys that release them and resolve disputes."*
   - We can only revisit this wording after we move signing to the user **and** legal counsel confirms the classification.
 - **Decision D3b — What we do before Mainnet / real money (Proposed — pending legal counsel):**
   - Keep Privy server wallets **only for the Testnet pilot** (test funds).
@@ -98,7 +98,7 @@ RentTrust **never holds fiat money** (regular colones or dollars in a bank accou
 
 ### 2. The 5-step life of a security deposit
 
-1. **Deploy & Fund:** The guest accepts the legal terms, pays via SINPE/card, and the USDC is locked in the Trustless Work escrow. The roles (who is host, who is guest, who is mediator) are **locked forever at creation** — RentTrust cannot swap itself in as the receiver.
+1. **Deploy & Fund:** The guest accepts the legal terms, pays via SINPE/card, and the USDC is locked in the Trustless Work escrow. The roles (who is host, who is guest, who is mediator) are **locked once the escrow is funded**. That does not protect a disputed deposit: RentTrust's keys can still send it to any address.
 2. **Clean Checkout (Happy path):** The stay ends with no damage. The host clicks approve (`approveMilestone`), and RentTrust's **Release signer** releases the full deposit (minus on-chain fees) back to the guest. If the host forgets to act and the review window expires, an automated cron job releases the deposit to the guest automatically.
 3. **Partial Damage Claim (48-hour clock):** If the host reports damage, the guest has **48 hours** to respond:
    - **Guest agrees:** A dispute is opened formally (required by Trustless Work to split funds) and the platform resolves the agreed split.
@@ -142,12 +142,12 @@ In [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 
 | # | Question for counsel | What it means in plain English | Our current engineering working position (until counsel confirms) |
 | --- | --- | --- | --- |
-| **1** | Do the release signer, dispute resolver, and server-side wallet signing count as *"control, by any means"* (item iii)? | Even though the money is in a smart contract we can't steal from, does holding the release/referee keys + signing for users mean the law treats us as controlling the money? | **Assume YES for now.** Regulators look at practical control over moving funds, not just smart-contract diagrams. Moving to Option B (user-authorized signing) reduces this risk significantly. |
+| **1** | Do the release signer, dispute resolver, and server-side wallet signing count as *"control, by any means"* (item iii)? | The money is in a smart contract, but our keys can redirect it. Does holding the release/referee keys + signing for users mean the law treats us as controlling the money? | **Assume YES for now.** Regulators look at practical control over moving funds, not just smart-contract diagrams. Moving to Option B (user-authorized signing) reduces this risk significantly. |
 | **2** | If we move to user-authorized signing (Option B), does item ii (*transfers of virtual assets*) still apply because our backend submits transactions? | Even if the user approves every signature on their own device, does relaying/submitting their signed transaction to Stellar still make us a PSAV? | **Possibly YES — counsel must confirm.** Switching to Option B removes our "master user key" (item iii), but does not automatically eliminate item ii. |
 | **3** | Should we register with SUGEF as a PSAV now as a precaution, since registration is not a license? | Should we register proactively so banks, SINPE, and anchors won't cut us off? | **Lean toward registering if counsel says we're in scope** (or if partners require it). Registration unlocks bank/anchor relationships, though it brings full AML/KYC compliance duties. |
 | **4** | Do we need a full-time compliance officer, or can SUGEF authorize a smaller structure for our pilot volume? | Can a small early-stage team get a lighter compliance setup from SUGEF instead of hiring a dedicated compliance officer on day one? | **Ask counsel & SUGEF.** The law allows a risk-based structure authorized by SUGEF, which could fit a small pilot. |
 | **5** | Is there a CONASSIF implementing regulation or SUGEF registration procedure yet, and what is the KYC dollar threshold? | At what exact dollar amount must we verify a user's ID (KYC)? (Note: US\$10,000 is the *transaction reporting* threshold in art. 81, NOT necessarily the KYC threshold.) | **Plan as if EVERY deposit needs KYC** until CONASSIF publishes the official threshold. Design tiered KYC, per-deposit/monthly caps, and a hard funding block if KYC is missing. |
-| **6** | How do we comply with the legal duty to *immediately freeze* assets of sanctioned/designated persons if funds are already locked in an on-chain escrow? | If the government tells us to freeze a criminal's deposit right now, our current Trustless Work escrow has no "freeze" button. How do we satisfy the law? | **Needs a new ADR + legal guidance.** Today we cannot freeze an already-funded escrow; we need to design an AML hold / freeze mechanism (or legal workaround) before Mainnet. |
+| **6** | How do we comply with the legal duty to *immediately freeze* assets of sanctioned/designated persons if funds are already locked in an on-chain escrow? | If the government tells us to freeze a criminal's deposit right now, our current Trustless Work escrow has no "freeze" button (opening a dispute blocks the normal release, but we have not designed or tested that as a freeze). How do we satisfy the law? | **Needs a new ADR + legal guidance.** Today we have no tested way to freeze an already-funded escrow; we need to design an AML hold / freeze mechanism (or legal workaround) before Mainnet. |
 
 ---
 

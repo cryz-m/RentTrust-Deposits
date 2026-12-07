@@ -1,6 +1,6 @@
 # Trustless Work Escrow Role Mapping
 
-RentTrust uses Trustless Work v1 single-release escrows on Stellar. Roles are fixed at deploy time, so the platform cannot change who receives funds after deploy. Host and guest wallets are Privy server wallets that the backend signs for (see [ADR 0001](decisions/0001-custody-escrow-and-regulatory-classification.md)), so the app does not describe itself as non-custodial.
+RentTrust uses Trustless Work v1 single-release escrows on Stellar. Roles are locked once the escrow is funded. This does not limit where a disputed deposit goes: the platform's release signer can open a dispute and its dispute resolver can send the balance to any address (see [what the escrow contract allows](decisions/0001-custody-escrow-and-regulatory-classification.md#what-the-escrow-contract-allows)). Host and guest wallets are Privy server wallets that the backend signs for (see [ADR 0001](decisions/0001-custody-escrow-and-regulatory-classification.md)), so the app does not describe itself as non-custodial.
 
 | Trustless Work role | Held by | Key source | Signs |
 | --- | --- | --- | --- |
