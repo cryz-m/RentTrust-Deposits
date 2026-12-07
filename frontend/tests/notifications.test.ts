@@ -105,3 +105,15 @@ test("renderNotificationEmail includes the fiscal receipt when provided", () => 
   assert.ok(rendered.text.includes("Neto recibido por el huésped: 246.75 USDC"));
   assert.ok(rendered.html.includes("<pre"));
 });
+
+test("CLAIM_ACCEPTED_RECEIPT renders the guest receipt in Spanish and English", async () => {
+  const { renderNotificationEmail } = await import("../server/notifications/templates.ts");
+  const data = { claimedAmount: 65, amount: 133.245, currency: "USDC", depositSlug: "villa-azul", receipt: "Monto devuelto al huésped: $135.00 USD" };
+  const es = renderNotificationEmail({ template: "CLAIM_ACCEPTED_RECEIPT", data });
+  assert.match(es.subject, /Reclamo liquidado — tu comprobante \(133\.245 USDC\)/);
+  assert.match(es.text, /Aceptaste el reclamo por 65 USDC/);
+  assert.match(es.text, /Monto devuelto al huésped: \$135\.00 USD/);
+  assert.match(es.html, /\/d\/villa-azul"/);
+  const en = renderNotificationEmail({ template: "CLAIM_ACCEPTED_RECEIPT", locale: "en", data });
+  assert.match(en.subject, /Claim settled — your receipt/);
+});

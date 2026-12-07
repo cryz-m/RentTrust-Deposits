@@ -1,4 +1,4 @@
-import { computeEscrowFees } from "./escrow-fees.ts";
+import { computeEscrowFees, splitDistributable } from "./escrow-fees.ts";
 
 export const CURRENT_TERMS_VERSION = "2026-12-cr-v1";
 
@@ -54,6 +54,12 @@ export function buildFiscalReceiptBreakdown(input: {
   retainedAmount: number;
   currency: string;
   platformFeePercent?: number;
+  /**
+   * What each party actually received on-chain (e.g. `resolveEscrowSplit`'s
+   * hostNet/guestNet). Without it, nets come from the same split formula the
+   * escrow uses, so the receipt never differs from the settlement.
+   */
+  settledNet?: { retained: number; refunded: number };
 }): FiscalReceiptBreakdown {
   const depositAmount = Math.max(0, Number(input.depositAmount) || 0);
   const retainedAmount = Math.min(depositAmount, Math.max(0, Number(input.retainedAmount) || 0));
@@ -66,9 +72,11 @@ export function buildFiscalReceiptBreakdown(input: {
 
   const withFees = input.platformFeePercent !== undefined;
   const fees = withFees ? computeEscrowFees(depositAmount, input.platformFeePercent!) : null;
-  const net = fees?.net ?? depositAmount;
-  const retainedNetAmount = depositAmount > 0 ? Math.floor((net * retainedAmount * 1e6) / depositAmount) / 1e6 : 0;
-  const refundedNetAmount = Math.round((net - retainedNetAmount) * 1e6) / 1e6;
+  const split = fees && depositAmount > 0
+    ? splitDistributable({ balance: depositAmount, platformFeePercent: fees.platformFeePercent, hostGross: retainedAmount, depositGross: depositAmount })
+    : null;
+  const retainedNetAmount = input.settledNet?.retained ?? split?.hostNet ?? retainedAmount;
+  const refundedNetAmount = input.settledNet?.refunded ?? split?.guestNet ?? refundedAmount;
 
   const lines = [
     `${custodyLabel}: ${formatFiscalAmount(depositAmount, input.currency)}`,

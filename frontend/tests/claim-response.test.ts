@@ -56,7 +56,48 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
   assert.deepEqual(payouts, [{ amountUsd: 133.245, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "CLAIM_ACCEPTED_SPLIT" });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" }]);
+  assert.deepEqual(notifications, [
+    { to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" },
+    { to: "guest@test.com", template: "CLAIM_ACCEPTED_RECEIPT" },
+  ]);
+});
+
+test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both parties and the audit trail", async () => {
+  const { deps } = createHarness();
+  const sent: Array<{ to: string; template: string; data?: Record<string, unknown> }> = [];
+  const metadata: Array<Record<string, unknown>> = [];
+  deps.notify = (async (input: { to: string; template: string; data?: Record<string, unknown> }) => { sent.push(input); return { ok: true }; }) as unknown as ClaimResponseDeps["notify"];
+  const transition = deps.transitionStatus!;
+  deps.transitionStatus = async (input) => { metadata.push(input.metadata as Record<string, unknown>); return transition(input); };
+
+  const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+  await new Promise((r) => setImmediate(r));
+
+  // Gross: 200 deposit, 65 retained, 135 refunded. Net (1% + 0.3% on-chain): 197.4 split 65/200.
+  const receipt = metadata[0].receipt as Record<string, number | boolean>;
+  assert.deepEqual(receipt, {
+    depositAmount: 200, retainedAmount: 65, refundedAmount: 135, platformFee: 2, networkFee: 0.6,
+    retainedNetAmount: 64.155, refundedNetAmount: 133.245, invoiceNoticeIssued: true,
+  });
+  // Receipt nets are exactly what the escrow paid out, and gross = nets + fees.
+  assert.equal(receipt.retainedNetAmount, res.escrow?.releasedToHostAmount);
+  assert.equal(receipt.refundedNetAmount, res.escrow?.releasedToGuestAmount);
+  assert.equal(receipt.refundedNetAmount, res.payout?.amountUsd);
+  assert.equal(Math.round(((receipt.retainedNetAmount as number) + (receipt.refundedNetAmount as number) + (receipt.platformFee as number) + (receipt.networkFee as number)) * 1e6) / 1e6, 200);
+
+  const host = sent.find((n) => n.template === "CLAIM_ACCEPTED_BY_GUEST")!;
+  const guest = sent.find((n) => n.template === "CLAIM_ACCEPTED_RECEIPT")!;
+  assert.equal(guest.to, "guest@test.com");
+  assert.equal(guest.data?.amount, 133.245);
+  for (const n of [host, guest]) {
+    const text = String(n.data?.receipt);
+    assert.match(text, /Monto devuelto al huésped: \$135\.00 USD/);
+    assert.match(text, /Monto retenido: \$65\.00 USD/);
+    assert.match(text, /factura electrónica/);
+    assert.match(text, /Comisión de plataforma \(1%\): \$2\.00 USD/);
+    assert.match(text, /Neto recibido por el huésped: \$133\.25 USD/);
+    assert.match(text, /Neto recibido por el alojamiento: \$64\.16 USD/);
+  }
 });
 
 test("DISPUTE requires a note, links evidence, opens the on-chain dispute and transitions to DISPUTE_OPEN", async () => {

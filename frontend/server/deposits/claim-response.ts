@@ -1,4 +1,5 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -95,11 +96,23 @@ export async function respondToPartialClaim(
     const payout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
     const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
     const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
+    // Fiscal receipt from the amounts actually settled on-chain, not recomputed ones.
+    const receipt = buildFiscalReceiptBreakdown({
+      depositAmount: depositGross, retainedAmount: resolvedHostAmount, currency: deposit.currency,
+      platformFeePercent: tx.trustlessWork.platformFeePercent, settledNet: { retained: split.hostNet, refunded: split.guestNet },
+    });
     const updatedDeposit = await transitionStatus({
       depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
-      metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, payoutId: payout?.payoutId ?? null },
+      metadata: {
+        claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, payoutId: payout?.payoutId ?? null,
+        receipt: { depositAmount: receipt.depositAmount, retainedAmount: receipt.retainedAmount, refundedAmount: receipt.refundedAmount, platformFee: receipt.platformFee, networkFee: receipt.networkFee, retainedNetAmount: receipt.retainedNetAmount, refundedNetAmount: receipt.refundedNetAmount, invoiceNoticeIssued: receipt.invoiceNotice !== null },
+      },
     });
-    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet });
+    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, receipt: receipt.summaryText });
+    void notify({
+      to: guest.email, template: "CLAIM_ACCEPTED_RECEIPT", depositRequestId: deposit.id,
+      data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestNet, receipt: receipt.summaryText },
+    }).catch(() => {});
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 

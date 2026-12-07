@@ -63,3 +63,31 @@ test("buildFiscalReceiptBreakdown with fees lists platform and network fees and 
   const noFees = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 0, currency: "USDC" });
   assert.doesNotMatch(noFees.summaryText, /Comisión/);
 });
+
+test("receipt nets always equal the escrow split, never a rounding unit apart", async () => {
+  const { splitDistributable } = await import("../lib/escrow-fees.ts");
+  for (const platformFeePercent of [0, 1, 2.5]) {
+    for (let cents = 100; cents <= 200_000; cents += 737) {
+      const depositAmount = cents / 100;
+      for (const share of [0, 0.1, 0.33, 0.5, 0.77, 1]) {
+        const retainedAmount = Math.round(depositAmount * share * 100) / 100;
+        const r = buildFiscalReceiptBreakdown({ depositAmount, retainedAmount, currency: "USDC", platformFeePercent });
+        const s = splitDistributable({ balance: depositAmount, platformFeePercent, hostGross: retainedAmount, depositGross: depositAmount });
+        assert.equal(r.retainedNetAmount, s.hostNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+        assert.equal(r.refundedNetAmount, s.guestNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+      }
+    }
+  }
+  // Previously a 100% retention showed the guest receiving 0.000001.
+  assert.equal(buildFiscalReceiptBreakdown({ depositAmount: 30.48, retainedAmount: 30.48, currency: "USDC", platformFeePercent: 0 }).refundedNetAmount, 0);
+});
+
+test("receipt uses the settled on-chain nets when given (live balance can differ from the deposit)", () => {
+  const r = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1, settledNet: { retained: 64.1, refunded: 133.2 } });
+  assert.equal(r.retainedNetAmount, 64.1);
+  assert.equal(r.refundedNetAmount, 133.2);
+  assert.match(r.summaryText, /Neto recibido por el huésped: \$133\.20 USD/);
+  assert.match(r.summaryText, /Neto recibido por el alojamiento: \$64\.10 USD/);
+  // Gross lines stay gross.
+  assert.match(r.summaryText, /Monto devuelto al huésped: \$135\.00 USD/);
+});
