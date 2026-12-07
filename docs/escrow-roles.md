@@ -11,16 +11,18 @@ RentTrust uses Trustless Work v1 single-release escrows on Stellar. Roles are fi
 | `disputeResolver` | Platform (mediator) | `TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET` | `resolveDispute` with the final split |
 | `platformAddress` | Platform | `TRUSTLESS_WORK_PLATFORM_ADDRESS` | — (receives the platform fee, needs a USDC trustline) |
 
-The guest signs `deployEscrow`, `fundEscrow` and, when they object to a claim, `startDispute`. The host signs `startDispute` when a claim escalates without an answer.
+The host signs `deployEscrow` and the guest signs `fundEscrow`. Either party signs `startDispute` when they open or escalate a claim.
 
 ## How a transaction is sent
 
 1. Trustless Work returns `unsignedTransaction` (XDR) for the request.
 2. The required signer signs it: users through their embedded wallet (Privy `raw_sign`), platform roles with their secret key.
-3. The sponsor (`STELLAR_SPONSOR_SECRET_KEY`) wraps it in a fee-bump transaction, so users never need XLM.
-4. `POST /helper/send-transaction` submits it. The stored hash is the envelope's own network hash.
+3. How it is submitted depends on the operation:
+   - **Deploy** (`deployEscrow`): the inner signed XDR always goes through `POST /helper/send-transaction`, never fee-bumped. The TW indexer only records escrows that endpoint submitted, and the helper returns the deployed `contractId`. The host pays the network fee from the **1 XLM starting balance** the sponsor funds during onboarding (the account itself and its reserves are sponsored).
+   - **Other operations, sponsored**: the sponsor (`STELLAR_SPONSOR_SECRET_KEY`) wraps the signed inner transaction in a fee-bump and submits it **directly to Horizon**. Trustless Work's helper rejects fee-bumps (`STELLAR_TX_FEE_BUMP_REJECTED`). Horizon confirms the inner transaction hash.
+   - **Other operations, unsponsored**: the inner signed XDR goes through `POST /helper/send-transaction`.
 
-Without a sponsor, the signed envelope is sent unsponsored. This is only allowed outside production.
+The stored hash is the submitted envelope's own network hash (the fee-bump hash for sponsored non-deploy operations, the inner hash for deploy and unsponsored operations). Without a sponsor, the signed envelope is sent unsponsored. This is only allowed outside production.
 
 ## Fees and settlement
 
