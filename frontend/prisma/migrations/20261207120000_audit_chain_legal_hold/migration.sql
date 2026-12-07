@@ -22,9 +22,11 @@ ALTER TABLE "AuditEvent" ADD CONSTRAINT "AuditEvent_depositRequestId_fkey" FOREI
 -- AddForeignKey
 ALTER TABLE "AuditEvent" ADD CONSTRAINT "AuditEvent_actorId_fkey" FOREIGN KEY ("actorId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- Append-only guard. The only UPDATE allowed is the one-time seal written by
--- server/compliance/audit-chain.ts: content columns unchanged and the row not
--- sealed before. Every DELETE is rejected.
+-- Append-only guard. Inserts must leave the seal columns empty; the only
+-- UPDATE allowed is the one-time seal written by
+-- server/compliance/audit-chain.ts: content columns unchanged, every seal
+-- column filled together, and the row not sealed before. Every DELETE is
+-- rejected.
 CREATE OR REPLACE FUNCTION "audit_event_append_only"() RETURNS trigger AS $$
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
@@ -37,8 +39,32 @@ BEGIN
       USING ERRCODE = 'integrity_constraint_violation';
   END IF;
 
+  -- A pre-sealed INSERT would be skipped by the sealer and accepted as a
+  -- genuine chain link by verifyAuditChain, so forged links are rejected here.
+  IF TG_OP = 'INSERT' THEN
+    IF NEW."sequence" IS NOT NULL
+       OR NEW."prevHash" IS NOT NULL
+       OR NEW."contentHash" IS NOT NULL
+       OR NEW."chainHash" IS NOT NULL
+       OR NEW."sealedAt" IS NOT NULL THEN
+      RAISE EXCEPTION 'AuditEvent inserts must be unsealed; seal columns are written by the chain sealer'
+        USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- An unsealed row has every seal column empty and must be sealed in a single
+  -- UPDATE; a sealed row is immutable.
   IF OLD."sealedAt" IS NOT NULL
+     OR OLD."sequence" IS NOT NULL
+     OR OLD."prevHash" IS NOT NULL
+     OR OLD."contentHash" IS NOT NULL
+     OR OLD."chainHash" IS NOT NULL
      OR NEW."sealedAt" IS NULL
+     OR NEW."sequence" IS NULL
+     OR NEW."prevHash" IS NULL
+     OR NEW."contentHash" IS NULL
+     OR NEW."chainHash" IS NULL
      OR NEW."id" IS DISTINCT FROM OLD."id"
      OR NEW."depositRequestId" IS DISTINCT FROM OLD."depositRequestId"
      OR NEW."actorId" IS DISTINCT FROM OLD."actorId"
@@ -60,12 +86,19 @@ CREATE TRIGGER "AuditEvent_append_only"
   BEFORE UPDATE OR DELETE ON "AuditEvent"
   FOR EACH ROW EXECUTE FUNCTION "audit_event_append_only"();
 
+CREATE TRIGGER "AuditEvent_reject_forged_seal"
+  BEFORE INSERT ON "AuditEvent"
+  FOR EACH ROW EXECUTE FUNCTION "audit_event_append_only"();
+
 CREATE TRIGGER "AuditEvent_no_truncate"
   BEFORE TRUNCATE ON "AuditEvent"
   FOR EACH STATEMENT EXECUTE FUNCTION "audit_event_append_only"();
 
 -- Legal hold, enforced below the application: a Customer under legal hold can
--- be neither deleted nor erased/anonymized (erasedAt set, identity columns cleared).
+-- be neither deleted nor erased/anonymized, and its identity columns cannot be
+-- replaced, so saveCustomerIdentity cannot swap the person behind a held
+-- record. Releasing the hold itself and non-identity operational fields
+-- (retentionUntil, legalHoldReason, legalHoldSetAt) remain allowed.
 CREATE OR REPLACE FUNCTION "customer_legal_hold_guard"() RETURNS trigger AS $$
 BEGIN
   IF TG_OP = 'DELETE' THEN
@@ -76,13 +109,24 @@ BEGIN
     RETURN OLD;
   END IF;
 
-  IF OLD."legalHold" AND (
-       (OLD."erasedAt" IS NULL AND NEW."erasedAt" IS NOT NULL)
-       OR (OLD."documentIdCiphertext" IS NOT NULL AND NEW."documentIdCiphertext" IS NULL)
-       OR (OLD."email" IS NOT NULL AND NEW."email" IS NULL)
-     ) THEN
-    RAISE EXCEPTION 'Customer % is under legal hold and cannot be erased', OLD."id"
-      USING ERRCODE = 'integrity_constraint_violation';
+  IF OLD."legalHold" THEN
+    IF OLD."erasedAt" IS NULL AND NEW."erasedAt" IS NOT NULL THEN
+      RAISE EXCEPTION 'Customer % is under legal hold and cannot be erased', OLD."id"
+        USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+
+    -- Any replacement, not only a NULL-out, would let a held record point at a
+    -- different identity. userId is included: unlinking the user is identity
+    -- mutation too, so the User FK's ON DELETE SET NULL also fails while held.
+    IF NEW."userId" IS DISTINCT FROM OLD."userId"
+       OR NEW."email" IS DISTINCT FROM OLD."email"
+       OR NEW."documentType" IS DISTINCT FROM OLD."documentType"
+       OR NEW."documentIdCiphertext" IS DISTINCT FROM OLD."documentIdCiphertext"
+       OR NEW."documentIdHash" IS DISTINCT FROM OLD."documentIdHash"
+       OR NEW."documentIdLast4" IS DISTINCT FROM OLD."documentIdLast4" THEN
+      RAISE EXCEPTION 'Customer % is under legal hold and identity data cannot be changed', OLD."id"
+        USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
   END IF;
 
   RETURN NEW;

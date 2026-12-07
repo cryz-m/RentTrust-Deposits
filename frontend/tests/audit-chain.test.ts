@@ -439,6 +439,37 @@ test("migration makes audit rows append-only and enforces legal hold in Postgres
   assert.match(sql, /BEFORE UPDATE OR DELETE ON "Customer"/);
   assert.match(sql, /"AuditEvent_depositRequestId_fkey".*ON DELETE RESTRICT/);
   assert.doesNotMatch(sql, /"AuditEvent_actorId_fkey"[^;]*ON DELETE SET NULL/);
+
+  // A row inserted with a pre-filled seal would be skipped by the sealer and
+  // accepted by verifyAuditChain as a genuine link, so INSERT is guarded too.
+  assert.match(
+    sql,
+    /CREATE TRIGGER "AuditEvent_reject_forged_seal"\s+BEFORE INSERT ON "AuditEvent"\s+FOR EACH ROW EXECUTE FUNCTION "audit_event_append_only"\(\);/,
+  );
+  for (const column of ["sequence", "prevHash", "contentHash", "chainHash", "sealedAt"]) {
+    assert.match(sql, new RegExp(`NEW\\."${column}" IS NOT NULL`));
+  }
+
+  // The one-time seal must fill every seal column; a bare sealedAt update would
+  // otherwise remove the event from sealing forever.
+  for (const column of ["sequence", "prevHash", "contentHash", "chainHash", "sealedAt"]) {
+    assert.match(sql, new RegExp(`NEW\\."${column}" IS NULL`));
+  }
+
+  // A legal hold freezes identity: replacing any identity column, not only
+  // clearing it, must be rejected.
+  for (const column of [
+    "userId",
+    "email",
+    "documentType",
+    "documentIdCiphertext",
+    "documentIdHash",
+    "documentIdLast4",
+  ]) {
+    assert.match(sql, new RegExp(`NEW\\."${column}" IS DISTINCT FROM OLD\\."${column}"`));
+  }
+  assert.match(sql, /under legal hold and identity data cannot be changed/);
+  assert.match(sql, /under legal hold and cannot be erased/);
 });
 
 test("export is Ed25519-signed; any edit or a different key fails verification", async () => {
