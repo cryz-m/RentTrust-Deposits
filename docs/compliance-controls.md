@@ -18,8 +18,8 @@ This implementation deliberately keeps holds in the separate `DepositHold` model
 | `DEPOSIT_HOLD_RELEASE_REQUESTED` | The first admin requests a release (dual control starts). |
 | `DEPOSIT_HOLD_RELEASED` | A second, distinct admin approves and completes the release. |
 | `DEPOSIT_HOLD_RELEASE_BLOCKED` | Approval is rejected because the approver is the requester or the hold placer. |
-| `DEPOSIT_RELEASE_BLOCKED_BY_HOLD` | Auto-release or manual release is blocked by an active hold. |
-| `DEPOSIT_RELEASE_BLOCKED_KILL_SWITCH` | The compliance kill switch blocks a release. |
+| `DEPOSIT_RELEASE_BLOCKED_BY_HOLD` | A release, cancellation, claim acceptance or mediation split is blocked by an active hold. |
+| `DEPOSIT_RELEASE_BLOCKED_KILL_SWITCH` | The compliance kill switch blocks a release, cancellation, claim acceptance or mediation split. |
 | `SANCTIONS_SCREENING_EVALUATED` | The cron records a screening decision before release. |
 
 Hold audits include `actorId`, `actorRole`, the hold type and a normalized reason.
@@ -38,20 +38,36 @@ raw `matches` payload, names, emails or document data.
    who placed the hold.
 
 Every hold type requires two distinct admins, so manual release is covered as
-well. While a hold is `ACTIVE`, `approveAndReleaseDeposit` refuses to release the
-deposit. After the hold is released with dual control, the normal release
-authorization applies.
+well. While a hold is `ACTIVE`, `assertReleaseAllowed` refuses to move funds.
+After the hold is released with dual control, the normal release authorization
+applies.
 
 Service-level callers can use `requestHoldRelease` + `approveHoldRelease`, or
 `releaseHold` with two explicit actor ids.
 
+## Release guard
+
+`server/compliance/release-guard.ts` is the single gate in front of every path
+that moves escrowed funds. `assertReleaseAllowed` accepts an `operation` of
+`manual-release`, `auto-release`, `cancel`, `claim-accept` or `mediation`, checks
+the kill switch first and active holds second, and audits the blocked decision
+with the deposit id, actor, operation and a normalized reason before throwing.
+If the audit write fails the guard throws and no escrow transaction is signed or
+sent.
+
+`approveAndReleaseDeposit`, `cancelDepositBeforeCheckIn` (FUNDED escrows),
+guest claim acceptance and `resolveDisputeSplit` all call it. Dispute-opening
+paths (the `DISPUTE` claim action and `escalateExpiredClaims`) do not release
+funds and are not guarded.
+
 ## Kill switch
 
 Set `COMPLIANCE_KILL_SWITCH=true` (also accepts `1`, `yes`, `on`) to pause every
-automatic and manual deposit release, including deposits without holds. Holds can
-still be placed and released while releases are paused. The cron returns
-`{ paused: true }` without processing candidates, and manual release returns HTTP
-423.
+deposit release path (manual release, auto-release, pre-check-in cancellation,
+claim acceptance and mediation split), including deposits without holds. Holds
+can still be placed and released while releases are paused. The cron returns
+`{ paused: true }` without processing candidates, and every guarded operation
+returns HTTP 423.
 
 The switch is read through `isComplianceKillSwitchEnabled` so tests can inject a
 deterministic value instead of mutating `process.env`.

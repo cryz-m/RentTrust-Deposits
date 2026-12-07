@@ -1,5 +1,10 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
+import type { DepositHoldRecord } from "../compliance/holds.ts";
+import {
+  assertReleaseAllowed,
+  type ReleaseGuardStore,
+} from "../compliance/release-guard.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -19,7 +24,7 @@ export interface RespondToClaimInput {
 }
 
 export interface ClaimResponseDeps extends EscrowTxDeps {
-  db?: {
+  db?: ReleaseGuardStore & {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null> };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
@@ -28,6 +33,8 @@ export interface ClaimResponseDeps extends EscrowTxDeps {
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
   notify?: typeof sendTransactionalNotification;
+  listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
+  isComplianceKillSwitchEnabled?: () => boolean;
 }
 
 /** The guest has this long to accept or dispute a claim before it escalates to mediation. */
@@ -53,8 +60,6 @@ export async function respondToPartialClaim(
   if (!deposit.escrowRecord) throw new EscrowServiceError("Escrow record not found for deposit.", 409);
   if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked to respond to a claim.", 400);
 
-  const tx = resolveEscrowTxDeps(deps);
-  const rail = deps?.paymentRail ?? getPaymentRailProvider();
   const notify = deps?.notify ?? sendTransactionalNotification;
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
   const escrow = deposit.escrowRecord;
@@ -65,6 +70,21 @@ export async function respondToPartialClaim(
 
   if (action === "ACCEPT") {
     if (!canTransitionDepositStatus(deposit.status, "RESOLVED_SPLIT")) throw new EscrowServiceError(`Cannot resolve deposit in status ${deposit.status}.`, 409);
+    await assertReleaseAllowed(
+      {
+        depositRequestId: deposit.id,
+        actorId,
+        actorRole,
+        operation: "claim-accept",
+      },
+      {
+        db,
+        listActiveHolds: deps?.listActiveHolds,
+        isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
+      },
+    );
+    const tx = resolveEscrowTxDeps(deps);
+    const rail = deps?.paymentRail ?? getPaymentRailProvider();
     const depositGross = Number(deposit.amount);
     const resolvedHostAmount = Number(claim.claimedAmount);
     const resolvedGuestAmount = Number((depositGross - resolvedHostAmount).toFixed(6));
@@ -89,6 +109,7 @@ export async function respondToPartialClaim(
 
   const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
   if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, data: { claimDisputeId: claim.id } });
+  const tx = resolveEscrowTxDeps(deps);
   const disputeTxHash = await openEscrowDispute({ depositId: deposit.id, contractId: escrow.contractId, opener: guest }, tx);
   const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED", guestRespondedAt: now, guestResponseNote: trimmedNote } });
   const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", actorId, actorRole, eventType: "CLAIM_DISPUTED_BY_GUEST", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, evidenceFileIds: ids, txHash: disputeTxHash } });
