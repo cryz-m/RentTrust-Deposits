@@ -76,11 +76,6 @@
     text-wrap: pretty;
   }
 
-  :focus-visible {
-    outline: 2px solid var(--color-emerald-600);
-    outline-offset: 2px;
-  }
-
   ::selection {
     background-color: var(--color-sun-300);
     color: var(--color-slate-900);

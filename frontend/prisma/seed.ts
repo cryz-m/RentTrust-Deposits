@@ -146,9 +146,9 @@ async function main() {
       description: serializePropertyDescription({
         summary: p.summary, photoUrl: photo(p.photoId), galleryPhotos: galleryFor(p.photoId, index), coveredConcepts: p.coveredConcepts,
       }),
-      createdAt: new Date(Date.now() - listedDaysAgo[index % listedDaysAgo.length] * DAY_MS),
     };
-    await prisma.property.upsert({ where: { id: p.id }, update: data, create: { id: p.id, ...data } });
+    const createdAt = new Date(Date.now() - listedDaysAgo[index % listedDaysAgo.length] * DAY_MS);
+    await prisma.property.upsert({ where: { id: p.id }, update: data, create: { id: p.id, ...data, createdAt } });
   }
 
   console.log(`Seeded ${HOSTS.length} hosts and ${PROPERTIES.length} public properties.`);

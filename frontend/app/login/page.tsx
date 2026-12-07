@@ -36,7 +36,7 @@ export default async function LoginPage({
         tabIndex={-1}
         className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-4 py-12"
       >
-        <div className="mb-8 flex items-center justify-between">
+        <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
           <BrandMark />
           <Link
             href="/"
@@ -60,6 +60,7 @@ export default async function LoginPage({
           {role === "HOST" ? "¿Vas a hospedarte?" : "¿Administrás un alojamiento?"}{" "}
           <Link
             href={switchRoleHref}
+            prefetch={false}
             className="font-semibold text-emerald-800 underline underline-offset-2 hover:text-emerald-900"
           >
             {role === "HOST" ? "Ingresá como huésped" : "Ingresá como anfitrión"}
