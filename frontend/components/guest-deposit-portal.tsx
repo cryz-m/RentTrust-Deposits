@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrivalEvidenceCard, type ArrivalEvidenceItem } from "@/components/arrival-evidence-card";
 import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
@@ -51,6 +51,13 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const stepTwoRef = useRef<HTMLParagraphElement>(null);
+  const stepThreeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (step === 2) stepTwoRef.current?.focus();
+    if (step === 3) stepThreeRef.current?.focus();
+  }, [step]);
 
   useEffect(() => {
     let active = true;
@@ -116,20 +123,27 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         {meta.photoUrl && (
           /* eslint-disable-next-line @next/next/no-img-element */
-          <img src={meta.photoUrl} alt={propertyLabel} className="h-44 w-full object-cover" />
+          <img
+            src={meta.photoUrl}
+            alt={`Fotografía de ${propertyLabel}`}
+            className="h-44 w-full object-cover"
+          />
         )}
         <div className="space-y-4 p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Depósito de garantía reembolsable</p>
+              <p className="text-xs font-semibold tracking-wider text-emerald-800 uppercase">Depósito de garantía reembolsable</p>
               <h1 className="mt-1 text-xl font-bold text-slate-900">{propertyLabel}</h1>
-              {privateProperty?.address && <p className="text-xs text-slate-500">{privateProperty.address}</p>}
+              {privateProperty?.address && <p className="text-xs text-slate-600">{privateProperty.address}</p>}
             </div>
-            <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">{statusMeta.label}</span>
+            <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700">
+              <span className="sr-only">Estado: </span>
+              {statusMeta.label}
+            </span>
           </div>
           <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-sm">
-            <div><p className="text-xs text-slate-500">Monto reembolsable</p><p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{formatPublicAmount(deposit.amount, deposit.currency)}</p></div>
-            <div><p className="text-xs text-slate-500">Estadía</p><p className="mt-0.5 font-medium text-slate-800">{fmtDate(deposit.checkInAt)} – {fmtDate(deposit.checkoutAt)}</p></div>
+            <div><p className="text-xs text-slate-600">Monto reembolsable</p><p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">{formatPublicAmount(deposit.amount, deposit.currency)}</p></div>
+            <div><p className="text-xs text-slate-600">Estadía</p><p className="mt-0.5 font-medium text-slate-800">{fmtDate(deposit.checkInAt)} – {fmtDate(deposit.checkoutAt)}</p></div>
           </div>
           <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
             {privateProperty
@@ -207,30 +221,70 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       )}
 
       {!isPostOnboarding && (
-      <div className="grid grid-cols-3 gap-2 text-center text-xs font-semibold">
-        {([[1, "1. Tus datos"], [2, "2. Verificación"], [3, "3. Depósito"]] as const).map(([idx, label]) => (
-          <div key={idx} className={`rounded-xl px-2 py-2 ${step === idx ? "bg-emerald-600 text-white" : step > idx ? "bg-emerald-100 text-emerald-800" : "border border-slate-200 bg-white text-slate-500"}`}>{label}</div>
-        ))}
-      </div>
+        <ol
+          aria-label="Progreso del depósito"
+          className="grid grid-cols-3 gap-2 text-center text-xs font-semibold"
+        >
+          {([[1, "1. Tus datos"], [2, "2. Verificación"], [3, "3. Depósito"]] as const).map(([idx, label]) => (
+            <li
+              key={idx}
+              aria-current={step === idx ? "step" : undefined}
+              className={`rounded-xl px-2 py-2 ${step === idx ? "bg-emerald-700 text-white" : step > idx ? "bg-emerald-100 text-emerald-800" : "border border-slate-200 bg-white text-slate-600"}`}
+            >
+              {label}
+            </li>
+          ))}
+        </ol>
       )}
 
       {!isPostOnboarding && step === 1 && (
-        <form onSubmit={handleSubmitInfo} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
+        <form
+          onSubmit={handleSubmitInfo}
+          aria-describedby={error ? "guest-info-error" : undefined}
+          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6"
+        >
           <h2 className="text-base font-bold text-slate-900">Confirma tus datos de huésped</h2>
-          {error && <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>}
+          {error && (
+            <p
+              id="guest-info-error"
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700"
+            >
+              {error}
+            </p>
+          )}
           {fields.map(([label, type, val, setVal, placeholder, req]) => (
             <label key={label} className="block text-sm font-medium text-slate-700">
               {label}<input type={type} required={req} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
             </label>
           ))}
           <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
-            <input type="checkbox" required checked={acceptedTerms} onChange={(e) => setAcceptedTerms(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600" />
+            <input
+              type="checkbox"
+              required
+              checked={acceptedTerms}
+              onChange={(e) => setAcceptedTerms(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
+            />
             <span>
               Acepto las reglas del depósito de garantía reembolsable, el plazo de revisión y los{" "}
-              <Link href="/legal/terms" target="_blank" className="font-semibold text-emerald-700 underline hover:text-emerald-800">términos legales (Costa Rica)</Link>.
+              <Link
+                href="/legal/terms"
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
+              >
+                términos legales (Costa Rica)
+                <span className="sr-only"> (abre en una pestaña nueva)</span>
+              </Link>
+              .
             </span>
           </label>
-          <button type="submit" disabled={submitting} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60">
+          <button
+            type="submit"
+            disabled={submitting}
+            className="min-h-[44px] w-full rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60"
+          >
             {submitting ? "Guardando..." : "Continuar"}
           </button>
         </form>
@@ -238,14 +292,34 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
 
       {!isPostOnboarding && step === 2 && (
         <div className="space-y-3">
-          <p className="text-center text-sm font-medium text-slate-700">Te enviamos un código a tu correo para proteger tu depósito</p>
-          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} initialEmail={guestEmail} autoSendOtp onAuthenticated={(user) => { setAuthUser(user); setStep(3); }} />
+          <p
+            ref={stepTwoRef}
+            tabIndex={-1}
+            className="text-center text-sm font-medium text-slate-700"
+          >
+            Te enviamos un código a tu correo para proteger tu depósito
+          </p>
+          <OtpLoginCard
+            role="GUEST"
+            nextPath={`/d/${slug}`}
+            initialEmail={guestEmail}
+            autoSendOtp
+            onAuthenticated={(user) => {
+              setAuthUser(user);
+              setStep(3);
+            }}
+          />
         </div>
       )}
 
       {!isPostOnboarding && step === 3 && detail && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800">
+          <div
+            ref={stepThreeRef}
+            tabIndex={-1}
+            role="status"
+            className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-center text-sm text-emerald-800"
+          >
             Sesión verificada como <span className="font-semibold">{authUser?.email ?? detail.guestEmail}</span>.
           </div>
           <GuestPaymentFlow

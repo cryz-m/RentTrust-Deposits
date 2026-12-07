@@ -1,9 +1,11 @@
 import Link from "next/link";
+import { SiteFooter } from "@/components/site-footer";
 import { CURRENT_TERMS_VERSION } from "@/lib/legal-cr";
 
 export default function LegalTermsPage() {
   return (
-    <main className="mx-auto max-w-2xl px-4 py-10 text-slate-800 sm:px-6">
+    <div className="flex min-h-screen flex-col">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-2xl flex-1 px-4 py-10 text-slate-800 sm:px-6">
       <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <header className="space-y-1 border-b border-slate-200 pb-4">
           <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Costa Rica · Versión {CURRENT_TERMS_VERSION}</p>
@@ -50,10 +52,21 @@ export default function LegalTermsPage() {
           </p>
         </section>
 
-        <footer className="border-t border-slate-200 pt-4 text-xs text-slate-500">
-          <Link href="/" className="font-semibold text-emerald-700 underline hover:text-emerald-800">Volver al inicio</Link>
+        <footer className="border-t border-slate-200 pt-4 text-xs text-slate-600">
+          <nav aria-label="Enlaces legales y de navegación">
+            <ul className="flex flex-wrap gap-x-5 gap-y-2">
+              <li>
+                <Link href="/legal/accessibility" className="font-semibold text-emerald-700 underline hover:text-emerald-800">Declaración de accesibilidad</Link>
+              </li>
+              <li>
+                <Link href="/" className="font-semibold text-emerald-700 underline hover:text-emerald-800">Volver al inicio</Link>
+              </li>
+            </ul>
+          </nav>
         </footer>
       </div>
-    </main>
+      </main>
+      <SiteFooter />
+    </div>
   );
 }
