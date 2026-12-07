@@ -31,7 +31,13 @@ export default async function PropertyDetailPage({ params }: { params: Promise<{
           <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
               <PhotoGallery
-                images={metadata.galleryPhotos ?? (metadata.photoUrl ? [metadata.photoUrl] : [])}
+                images={
+                  metadata.galleryPhotos?.length
+                    ? metadata.galleryPhotos
+                    : metadata.photoUrl
+                      ? [metadata.photoUrl]
+                      : []
+                }
                 title={property.name}
               />
               <div className="space-y-4 p-5 sm:p-6">
