@@ -53,7 +53,7 @@ function createReleaseHarness(
   const deps: ReleaseDepositDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord!, data) },
       depositHold: holdStore.db.depositHold,
       auditEvent: holdStore.db.auditEvent,

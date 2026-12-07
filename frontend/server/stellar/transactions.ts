@@ -152,6 +152,21 @@ export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: F
   throw new Error(`Transaction ${txHash} was not found on Horizon after ${HORIZON_TX_ATTEMPTS} attempts.`);
 }
 
+export type HorizonTransactionStatus = "SUCCESS" | "FAILED" | "NOT_FOUND";
+
+/**
+ * One lookup of a transaction hash, without waiting for ingestion. Used to
+ * decide whether an interrupted escrow operation already landed. Lookup errors
+ * other than 404 throw: an unknown outcome must not be read as "not found".
+ */
+export async function getHorizonTransactionStatus(txHash: string, fetchFn: FetchLike = fetch): Promise<HorizonTransactionStatus> {
+  const res = await fetchWithRetry(fetchFn, `${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`);
+  if (res.status === 404) return "NOT_FOUND";
+  if (!res.ok) throw new Error(`Horizon transaction lookup failed (${res.status}) for ${txHash}.`);
+  const payload = (await res.json()) as { successful?: unknown };
+  return payload.successful === true ? "SUCCESS" : "FAILED";
+}
+
 /**
  * Submits a signed envelope to Horizon. Deliberately not retried on a network error: a lost
  * response may mean the transaction was already accepted, and resubmitting can turn a successful

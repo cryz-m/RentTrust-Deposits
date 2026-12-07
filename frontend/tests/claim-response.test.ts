@@ -20,7 +20,7 @@ function createHarness() {
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async ({ where }) => { linkedEvidence.push(...where.id.in); return { count: where.id.in.length }; } },

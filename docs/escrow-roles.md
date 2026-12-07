@@ -39,3 +39,16 @@ The stored hash is the submitted envelope's own network hash (the fee-bump hash 
    - If the guest disputes, the dispute opens and a mediator decides the split, which the platform resolver signs.
    - If the guest does not answer, the cron escalates the claim to mediation.
 4. **Cancellation before check-in**: a full release to the guest, minus on-chain fees.
+
+## One operation at a time, and recovery
+
+Every fund-moving service (deploy, fund, manual/auto release, pre-check-in cancellation, claim acceptance, mediation split) runs under a database claim on its `DepositRequest` (`server/deposits/escrow-operation.ts`):
+
+- **Claim.** A single `updateMany` compare-and-swap sets `escrowOperation` only while it is null and the status is one the operation accepts. For deploy, no escrow record may exist yet. A second request (double click, retry after a timeout, a second cron instance) gets 409 and submits nothing. A request that read the deposit before another one finished also gets 409, because the claim re-checks the status atomically.
+- **Hash before submit.** `executeEscrowTx` calls `onSigned` with the signed envelope's inner hash before anything reaches Trustless Work or Horizon. The claim stores it in `escrowOperationTxHash`.
+- **Release.** After a success, the claim is cleared once the DB reflects the outcome. After a failure before signing, it is cleared at once. After a failure once a transaction was submitted, the claim stays, because the outcome is unknown.
+- **Next attempt on a held claim.** The next attempt asks Horizon about the stored hash:
+  - `SUCCESS`: never resubmit. Funding finishes its DB writes with the landed hash (`ESCROW_FUNDED` metadata `recovered: true`). Every other operation returns 409 "reconciliation required".
+  - `FAILED`: the envelope cannot land, so the claim is taken over immediately.
+  - `NOT_FOUND`: 409 until the claim is 15 minutes old, then it is taken over.
+- **Reconciliation.** `/api/cron/escrow-reconciliation` runs hourly (`CRON_SECRET` or an `ADMIN_MEDIATOR` session). It compares the DB with Trustless Work balances and flags, and reports `STUCK_OPERATION`, `FUNDED_ON_CHAIN_DB_PENDING`, `BALANCE_UNKNOWN`, `BALANCE_SHORTFALL`, `CHAIN_SETTLED_DB_OPEN`, `FUNDS_LEFT_ON_CHAIN` and `LOOKUP_FAILED`. It answers 500 when anything disagrees. It never moves funds or changes statuses.

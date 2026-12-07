@@ -31,6 +31,7 @@ test("fundDepositEscrow rejects funding when TERMS_ACCEPTED audit event is missi
   const deps: EscrowDeps = {
     db: {
       depositRequest: {
+        updateMany: async () => ({ count: 1 }),
         findUnique: async () => ({
           id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250", currency: "USDC", status: "PENDING_FUND",
           host: { id: "host_1", email: "host@example.com", stellarPublicKey: "GHOST" },

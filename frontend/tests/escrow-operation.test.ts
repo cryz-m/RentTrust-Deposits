@@ -1,0 +1,479 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createDepositLink } from "../server/deposits/create.ts";
+import {
+  EscrowServiceError,
+  deployDepositEscrow,
+  fundDepositEscrow,
+} from "../server/deposits/escrow.ts";
+import {
+  claimEscrowOperation,
+  ESCROW_OPERATION_STALE_MS,
+} from "../server/deposits/escrow-operation.ts";
+import { cancelDepositBeforeCheckIn } from "../server/deposits/lifecycle.ts";
+import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
+import type { HorizonTransactionStatus } from "../server/stellar/transactions.ts";
+import { createE2EDeps } from "./helpers/e2e-harness.ts";
+import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
+
+const GUEST = { actorId: "guest_1", actorRole: "GUEST" as const };
+
+async function setupDeposit() {
+  const e2e = createE2EDeps();
+  const { store } = e2e;
+  await store.user.create({ data: { id: "host_1", email: "host@renttrust.cr", role: "HOST" } });
+  await store.user.create({ data: { id: "guest_1", email: "guest@renttrust.cr", role: "GUEST" } });
+  await store.property.create({
+    data: {
+      id: "prop_1",
+      hostId: "host_1",
+      name: "Casa Tamarindo",
+      reviewWindowHours: 48,
+      currency: "USDC",
+      isActive: true,
+      ...completeOnboarding(),
+    },
+  });
+  const deposit = await createDepositLink(
+    "host_1",
+    {
+      propertyId: "prop_1",
+      guestEmail: "guest@renttrust.cr",
+      guestName: "Ana",
+      amount: 250,
+      checkInAt: new Date(Date.now() + 86_400_000),
+      checkoutAt: new Date(Date.now() + 4 * 86_400_000),
+    },
+    { db: store },
+  );
+  await store.depositRequest.update({ where: { id: deposit.id }, data: { guestId: "guest_1" } });
+  await store.auditEvent.create({
+    data: {
+      depositRequestId: deposit.id,
+      actorId: "guest_1",
+      actorRole: "GUEST",
+      eventType: "TERMS_ACCEPTED",
+    },
+  });
+  const row = () => store.deposits.get(deposit.id)!;
+  const sentOps = (operation: string) =>
+    e2e.tw.sent.filter((t) => t.operation === operation).length;
+  return { ...e2e, depositId: deposit.id, row, sentOps };
+}
+
+const is409 = (error: unknown) => error instanceof EscrowServiceError && error.status === 409;
+
+test("concurrent deploys create exactly one contract", async () => {
+  const { deps, depositId, store, sentOps } = await setupDeposit();
+  const results = await Promise.allSettled([
+    deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.ok(results.some((r) => r.status === "rejected" && is409(r.reason)));
+  assert.equal(sentOps("deployEscrow"), 1);
+  assert.equal(
+    [...store.escrows.values()].filter((e) => e.depositRequestId === depositId).length,
+    1,
+  );
+
+  // The claim is released: a later retry is a no-op returning the same escrow.
+  const again = await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  assert.equal(sentOps("deployEscrow"), 1);
+  assert.ok(again.escrow.contractId);
+});
+
+test("concurrent funding spends the guest's USDC once", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  const results = await Promise.allSettled([
+    fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(results.filter((r) => r.status === "rejected" && is409(r.reason)).length, 2);
+  assert.equal(sentOps("fundEscrow"), 1);
+  assert.equal(row().status, "FUNDED");
+  assert.equal(row().escrowOperation, null);
+
+  // A sequential retry after success sees FUNDED and refuses before any transaction.
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 1);
+});
+
+test("a fund that landed on-chain but crashed before the DB write is finished on retry, never re-funded", async () => {
+  const { deps, depositId, row, sentOps, store } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("database connection lost");
+    },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, crashing),
+    /database connection lost/,
+  );
+  assert.equal(sentOps("fundEscrow"), 1);
+  // Outcome unknown to the DB: the claim stays, with the signed hash recorded.
+  assert.equal(row().escrowOperation, "fundEscrow");
+  const landedHash = row().escrowOperationTxHash as string;
+  assert.match(landedHash, /^[a-f0-9]{64}$/);
+
+  // Immediately retrying while Horizon has not indexed it yet: wait, do not resubmit.
+  const notYet = {
+    ...deps,
+    escrowOperation: { txStatus: async (): Promise<HorizonTransactionStatus> => "NOT_FOUND" },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, notYet),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 1);
+
+  const looked: string[] = [];
+  const landed = {
+    ...deps,
+    escrowOperation: {
+      txStatus: async (hash: string): Promise<HorizonTransactionStatus> => {
+        looked.push(hash);
+        return "SUCCESS";
+      },
+    },
+  };
+  const recovered = await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, landed);
+  assert.deepEqual(looked, [landedHash]);
+  assert.equal(sentOps("fundEscrow"), 1);
+  assert.equal(recovered.escrow.fundTxHash, landedHash);
+  assert.equal(row().status, "FUNDED");
+  assert.equal(row().escrowOperation, null);
+  const funded = store.audits.find(
+    (a) => a.depositRequestId === depositId && a.eventType === "ESCROW_FUNDED",
+  );
+  assert.equal((funded?.metadata as Record<string, unknown>).recovered, true);
+});
+
+test("a failed or abandoned transaction lets the next attempt resubmit", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("crash");
+    },
+  };
+  await assert.rejects(() =>
+    fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, crashing),
+  );
+
+  // Horizon says the envelope failed: it can never land, so take over at once.
+  const failed = {
+    ...deps,
+    escrowOperation: { txStatus: async (): Promise<HorizonTransactionStatus> => "FAILED" },
+  };
+  await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, failed);
+  assert.equal(sentOps("fundEscrow"), 2);
+  assert.equal(row().status, "FUNDED");
+});
+
+test("a stale claim whose transaction never reached Horizon is taken over", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  await assert.rejects(() =>
+    fundDepositEscrow(
+      { depositRequestId: depositId, ...GUEST },
+      {
+        ...deps,
+        transitionStatus: async () => {
+          throw new Error("crash");
+        },
+      },
+    ),
+  );
+
+  const later = new Date(Date.now() + ESCROW_OPERATION_STALE_MS + 1_000);
+  const stale = {
+    ...deps,
+    escrowOperation: {
+      txStatus: async (): Promise<HorizonTransactionStatus> => "NOT_FOUND",
+      now: () => later,
+    },
+  };
+  await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, stale);
+  assert.equal(sentOps("fundEscrow"), 2);
+  assert.equal(row().status, "FUNDED");
+});
+
+test("a failure before signing releases the claim immediately", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  const twDown = {
+    ...deps,
+    trustlessWork: {
+      ...deps.trustlessWork,
+      fundEscrow: async () => {
+        throw new Error("Trustless Work 503");
+      },
+    },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, twDown),
+    /Trustless Work 503/,
+  );
+  assert.equal(row().escrowOperation, null);
+  await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  assert.equal(sentOps("fundEscrow"), 1);
+});
+
+async function fundedDeposit() {
+  const setup = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: setup.depositId, ...GUEST }, setup.deps);
+  await fundDepositEscrow({ depositRequestId: setup.depositId, ...GUEST }, setup.deps);
+  return setup;
+}
+
+test("concurrent manual release and cancellation move the funds once", async () => {
+  const { deps, depositId, row, sentOps } = await fundedDeposit();
+  const results = await Promise.allSettled([
+    approveAndReleaseDeposit(
+      { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+      deps,
+    ),
+    approveAndReleaseDeposit(
+      { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+      deps,
+    ),
+    cancelDepositBeforeCheckIn(
+      { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+      deps,
+    ),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.ok(["RELEASED", "CANCELLED"].includes(String(row().status)));
+  assert.equal(row().escrowOperation, null);
+});
+
+test("a release that landed but was not recorded requires reconciliation and is never resubmitted", async () => {
+  const { deps, depositId, row, sentOps } = await fundedDeposit();
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("crash after release");
+    },
+  };
+  await assert.rejects(() =>
+    approveAndReleaseDeposit(
+      { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+      crashing,
+    ),
+  );
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(row().escrowOperation, "release");
+
+  const landed = {
+    ...deps,
+    escrowOperation: {
+      txStatus: async (): Promise<HorizonTransactionStatus> => "SUCCESS",
+      now: () => new Date(Date.now() + ESCROW_OPERATION_STALE_MS * 2),
+    },
+  };
+  for (const attempt of [
+    () =>
+      approveAndReleaseDeposit(
+        { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+        landed,
+      ),
+    () =>
+      cancelDepositBeforeCheckIn(
+        { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+        landed,
+      ),
+  ]) {
+    await assert.rejects(
+      attempt,
+      (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
+    );
+  }
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(row().status, "FUNDED");
+});
+
+test("the claim re-checks status atomically against a stale read", async () => {
+  const rows = new Map<string, Record<string, unknown>>([
+    ["dep_1", { id: "dep_1", status: "FUNDED", escrowOperation: null }],
+  ]);
+  const db = {
+    depositRequest: {
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: Record<string, unknown>;
+        data: Record<string, unknown>;
+      }) => {
+        const row = rows.get(String(where.id))!;
+        const statusOk = (where.status as { in: string[] }).in.includes(String(row.status));
+        if (!statusOk || row.escrowOperation !== where.escrowOperation) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      },
+    },
+  };
+  // The caller read PENDING_FUND earlier; the deposit is FUNDED now.
+  await assert.rejects(
+    () =>
+      claimEscrowOperation(db, {
+        deposit: { id: "dep_1", escrowOperation: null },
+        operation: "fundEscrow",
+        allowedStatuses: ["PENDING_FUND"],
+      }),
+    is409,
+  );
+  assert.equal(rows.get("dep_1")!.escrowOperation, null);
+});
+
+test("reconciliation reports every DB/chain disagreement and stays quiet when they agree", async () => {
+  const { reconcileEscrows } = await import("../server/deposits/escrow-reconciliation.ts");
+  const now = new Date("2026-12-07T12:00:00.000Z");
+  const old = new Date(now.getTime() - ESCROW_OPERATION_STALE_MS - 60_000);
+  const escrow = (contractId: string, fundedAmount: number | null = 250) => ({
+    contractId,
+    fundedAmount,
+    expectedAmount: 250,
+  });
+  const stuckRows = [
+    {
+      id: "dep_stuck",
+      status: "PENDING_FUND" as const,
+      amount: "250",
+      escrowOperation: "fundEscrow",
+      escrowOperationStartedAt: old,
+      escrowOperationTxHash: "aa".repeat(32),
+      escrowRecord: escrow("C_STUCK", null),
+    },
+  ];
+  const escrowRows = [
+    { id: "dep_ok", status: "FUNDED" as const, amount: "250", escrowRecord: escrow("C_OK") },
+    {
+      id: "dep_pending",
+      status: "PENDING_FUND" as const,
+      amount: "250",
+      escrowRecord: escrow("C_PENDING", null),
+    },
+    {
+      id: "dep_short",
+      status: "CHECKED_IN" as const,
+      amount: "250",
+      escrowRecord: escrow("C_SHORT"),
+    },
+    {
+      id: "dep_unknown",
+      status: "CHECKOUT_REVIEW" as const,
+      amount: "250",
+      escrowRecord: escrow("C_UNKNOWN"),
+    },
+    {
+      id: "dep_settled",
+      status: "DISPUTE_OPEN" as const,
+      amount: "250",
+      escrowRecord: escrow("C_SETTLED"),
+    },
+    { id: "dep_left", status: "RELEASED" as const, amount: "250", escrowRecord: escrow("C_LEFT") },
+    { id: "dep_done", status: "RELEASED" as const, amount: "250", escrowRecord: escrow("C_DONE") },
+    { id: "dep_err", status: "FUNDED" as const, amount: "250", escrowRecord: escrow("C_ERR") },
+  ];
+  const chain: Record<string, { balance: number | null; released?: boolean }> = {
+    C_OK: { balance: 250 },
+    C_PENDING: { balance: 250 },
+    C_SHORT: { balance: 100 },
+    C_UNKNOWN: { balance: null },
+    C_SETTLED: { balance: 0, released: true },
+    C_LEFT: { balance: 3.25 },
+    C_DONE: { balance: 0 },
+  };
+  const report = await reconcileEscrows({
+    now: () => now,
+    db: {
+      depositRequest: {
+        findMany: async ({ where }) =>
+          ("escrowOperation" in where ? stuckRows : escrowRows) as never,
+      },
+    },
+    trustlessWork: {
+      getEscrow: async ({ contractId }) => {
+        if (contractId === "C_ERR") throw new Error("Trustless Work 503");
+        const c = chain[contractId];
+        return {
+          mode: "live",
+          contractId,
+          balance: c.balance,
+          flags: { disputed: false, released: Boolean(c.released), resolved: false },
+        };
+      },
+    },
+    txStatus: async () => "SUCCESS",
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.findings.map((f) => [f.type, f.depositRequestId]),
+    [
+      ["STUCK_OPERATION", "dep_stuck"],
+      ["FUNDED_ON_CHAIN_DB_PENDING", "dep_pending"],
+      ["BALANCE_SHORTFALL", "dep_short"],
+      ["BALANCE_UNKNOWN", "dep_unknown"],
+      ["CHAIN_SETTLED_DB_OPEN", "dep_settled"],
+      ["FUNDS_LEFT_ON_CHAIN", "dep_left"],
+      ["LOOKUP_FAILED", "dep_err"],
+    ],
+  );
+  assert.equal(report.findings[0].txStatus, "SUCCESS");
+
+  const clean = await reconcileEscrows({
+    now: () => now,
+    db: {
+      depositRequest: {
+        findMany: async ({ where }) =>
+          ("escrowOperation" in where ? [] : [escrowRows[0], escrowRows[6]]) as never,
+      },
+    },
+    trustlessWork: {
+      getEscrow: async ({ contractId }) => ({
+        mode: "live",
+        contractId,
+        balance: chain[contractId].balance,
+        flags: { disputed: false, released: false, resolved: false },
+      }),
+    },
+  });
+  assert.deepEqual(
+    { ok: clean.ok, checked: clean.checked, findings: clean.findings },
+    { ok: true, checked: 2, findings: [] },
+  );
+
+  const simulated = await reconcileEscrows({
+    now: () => now,
+    db: {
+      depositRequest: {
+        findMany: async ({ where }) => ("escrowOperation" in where ? [] : [escrowRows[2]]) as never,
+      },
+    },
+    trustlessWork: {
+      getEscrow: async ({ contractId }) => ({
+        mode: "simulated",
+        contractId,
+        balance: null,
+        flags: { disputed: false, released: false, resolved: false },
+      }),
+    },
+  });
+  assert.deepEqual(
+    { ok: simulated.ok, simulated: simulated.simulated },
+    { ok: true, simulated: 1 },
+  );
+});

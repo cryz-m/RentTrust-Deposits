@@ -61,12 +61,21 @@ export function resolveEscrowTxDeps(deps?: EscrowTxDeps): ResolvedEscrowTxDeps {
  * Returns the network hash of the submitted envelope — never a made-up value.
  */
 export async function executeEscrowTx(
-  input: { depositId: string; operation: string; tx: UnsignedTransactionResponse; signer: EscrowSigner },
+  input: {
+    depositId: string;
+    operation: string;
+    tx: UnsignedTransactionResponse;
+    signer: EscrowSigner;
+    /** Called with the signed envelope's hash before anything is submitted (see escrow-operation.ts). */
+    onSigned?: (txHash: string) => Promise<void>;
+  },
   deps: ResolvedEscrowTxDeps,
 ): Promise<{ txHash: string; contractId: string | null }> {
   const signedXdr = input.signer.kind === "user"
     ? (await deps.signXdr(input.signer.userId, input.tx.unsignedTransaction)).signedXdr
     : deps.signPlatformXdr(input.signer.role, input.tx.unsignedTransaction);
+  // Horizon indexes every path below by this inner hash (fee-bumps included).
+  await input.onSigned?.(transactionHashHex(signedXdr));
 
   if (input.operation === "deployEscrow") {
     const sent = await deps.trustlessWork.sendTransaction({ depositId: input.depositId, operation: input.operation, signedXdr, txHash: transactionHashHex(signedXdr) });

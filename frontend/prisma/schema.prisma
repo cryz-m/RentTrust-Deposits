@@ -269,6 +269,12 @@ model DepositRequest {
   releasedAt            DateTime?
   cancelledAt           DateTime?
   notes                 String?
+  // In-flight escrow operation claim (server/deposits/escrow-operation.ts).
+  // The signed transaction hash is stored before submission so a retry can
+  // check Horizon instead of submitting twice.
+  escrowOperation          String?
+  escrowOperationStartedAt DateTime?
+  escrowOperationTxHash    String?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
@@ -294,6 +300,7 @@ model DepositRequest {
   @@index([guestEmail])
   @@index([assignedMediatorId])
   @@index([publicSlugExpiresAt])
+  @@index([escrowOperation, escrowOperationStartedAt])
 }
 
 model EscrowRecord {
