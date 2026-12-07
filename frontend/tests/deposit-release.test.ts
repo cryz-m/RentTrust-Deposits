@@ -27,6 +27,8 @@ function createHarness(status: DepositStatus = "CHECKED_IN", withEscrow = true) 
     db: {
       depositRequest: { findUnique: async () => deposit },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord!, data) },
+      depositHold: { findMany: async () => [] },
+      auditEvent: { create: async ({ data }) => data },
     },
     paymentRail: {
       initiatePayout: async (input) => {

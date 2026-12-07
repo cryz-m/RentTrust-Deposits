@@ -83,6 +83,23 @@ enum EvidenceStage {
   DISPUTE_RESPONSE
 }
 
+enum DepositHoldType {
+  SANCTIONS
+  LEGAL
+  MANUAL
+}
+
+enum DepositHoldStatus {
+  ACTIVE
+  RELEASED
+}
+
+enum DepositHoldReleaseStatus {
+  NONE
+  PENDING
+  APPROVED
+}
+
 enum ClaimDisputeStatus {
   PROPOSED
   ACCEPTED_BY_GUEST
@@ -258,6 +275,7 @@ model DepositRequest {
   claimsDisputes   ClaimDispute[]
   auditEvents      AuditEvent[]
   stayRequest      StayRequest?
+  holds            DepositHold[]
   kycVerifications KycVerification[]
 
   @@index([status])
@@ -354,6 +372,42 @@ model ClaimDispute {
   @@index([depositRequestId, status])
   @@index([status])
   @@index([mediatorId])
+}
+
+/// Compliance hold kept separate from DepositStatus so concurrent holds can
+/// block release without expanding the lifecycle state machine or UI.
+model DepositHold {
+  id               String            @id @default(cuid())
+  depositRequestId String
+  type             DepositHoldType
+  status           DepositHoldStatus @default(ACTIVE)
+  reason           String
+  actorId          String?
+  actorRole        UserRole?
+  metadata         Json?
+  placedAt         DateTime          @default(now())
+  releasedAt       DateTime?
+  releasedById     String?
+  releaseReason    String?
+  // Dual-control workflow: a pending request plus a distinct approver are
+  // required before a hold can be released.
+  releaseStatus          DepositHoldReleaseStatus @default(NONE)
+  releaseRequestedById   String?
+  releaseRequestedByRole UserRole?
+  releaseRequestedAt     DateTime?
+  releaseRequestReason   String?
+  releaseApprovedById    String?
+  releaseApprovedByRole  UserRole?
+  releaseApprovedAt      DateTime?
+  releaseDecisionReason  String?
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+
+  @@index([depositRequestId, status])
+  @@index([status])
+  @@index([releaseStatus])
 }
 
 model AuditEvent {
