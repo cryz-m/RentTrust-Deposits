@@ -27,6 +27,7 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
     deposit: {
       id: record.id, publicSlug: record.publicSlug, status: record.status, amount: Number(record.amount),
       currency: record.currency, checkInAt: record.checkInAt, checkoutAt: record.checkoutAt,
+      stayLengthDays: record.stayLengthDays, stayReviewStatus: record.stayReviewStatus,
       checkedInAt: record.checkedInAt, arrivalEvidenceEndsAt: record.arrivalEvidenceEndsAt,
       guestName: record.guestName, guestEmail: record.guestEmail, reservationCode: record.reservationCode,
       reviewDeadlineAt: record.reviewDeadlineAt,
@@ -34,6 +35,8 @@ export async function GET(_request: Request, context: { params: Promise<{ slug: 
         id: record.property.id, name: record.property.name, type: record.property.type, address: record.property.address,
         currency: record.property.currency, reviewWindowHours: record.property.reviewWindowHours,
         arrivalEvidenceWindowHours: record.property.arrivalEvidenceWindowHours,
+        accessibilityFeatures: record.property.accessibilityFeatures,
+        accessibilityNotes: record.property.accessibilityNotes,
         metadata: parsePropertyDescription(record.property.description),
       },
       escrowRecord: record.escrowRecord,

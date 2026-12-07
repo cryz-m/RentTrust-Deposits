@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import type { PropertyDto } from "@/server/properties/service";
 
 interface CreatedDeposit { id: string; publicSlug: string; status: string; amount: string | number; currency: string }
@@ -70,6 +71,8 @@ export function DepositLinkGenerator() {
   }
 
   const isFunded = created && created.deposit.status !== "PENDING_FUND" && created.deposit.status !== "DRAFT";
+  const selectedProperty = properties.find((property) => property.id === form.propertyId);
+  const onboardingReady = selectedProperty?.onboarding.ready ?? false;
   const waUrl = created ? `https://wa.me/?text=${encodeURIComponent(`Hola${form.guestName ? ` ${form.guestName}` : ""}, aquí tienes el link para completar tu depósito en garantía: ${created.publicUrl}`)}` : "#";
   const field = (key: keyof typeof form) => (value: string) => setForm((f) => ({ ...f, [key]: value }));
 
@@ -78,6 +81,13 @@ export function DepositLinkGenerator() {
       <form onSubmit={handleSubmit} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
         <h2 className="text-lg font-semibold text-slate-900">Datos de la reserva</h2>
         {error && <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-sm text-rose-700">{error}</p>}
+        {selectedProperty && !onboardingReady && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-800">
+            <p className="font-semibold">Esta propiedad aún no puede generar depósitos.</p>
+            <p className="mt-1 text-xs">Completa los documentos mínimos y la declaración jurada en requisitos de operación.</p>
+            <Link href="/dashboard/onboarding" className="mt-2 inline-block text-xs font-medium underline">Ir a requisitos</Link>
+          </div>
+        )}
         <label className="block text-sm font-medium text-slate-700">Propiedad<select className={INPUT} value={form.propertyId} disabled={loadingProps} onChange={(e) => selectProperty(e.target.value, properties)} required>{properties.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.currency})</option>)}</select></label>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium text-slate-700">Check-in<input type="datetime-local" className={INPUT} value={form.checkInAt} onChange={(e) => field("checkInAt")(e.target.value)} required /></label>
@@ -91,7 +101,10 @@ export function DepositLinkGenerator() {
           <label className="block text-sm font-medium text-slate-700">Nombre del huésped (opcional)<input type="text" className={INPUT} value={form.guestName} onChange={(e) => field("guestName")(e.target.value)} placeholder="Ana Pérez" /></label>
           <label className="block text-sm font-medium text-slate-700">Correo del huésped<input type="email" className={INPUT} value={form.guestEmail} onChange={(e) => field("guestEmail")(e.target.value)} placeholder="huesped@correo.com" required /></label>
         </div>
-        <button type="submit" disabled={submitting || loadingProps || properties.length === 0} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60">{submitting ? "Generando link..." : "Generar link de depósito"}</button>
+        <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+          Estadías de 30 a 365 días requieren revisión manual. Las estadías mayores a 365 días están bloqueadas por la Ley 7527.
+        </p>
+        <button type="submit" disabled={submitting || loadingProps || properties.length === 0 || !onboardingReady} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60">{submitting ? "Generando link..." : "Generar link de depósito"}</button>
       </form>
       {created && (
         <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">

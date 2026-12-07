@@ -1,4 +1,9 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
+import {
+  evaluatePropertyOnboarding,
+  formatOnboardingBlockers,
+  type OnboardingPropertySnapshot,
+} from "../../lib/property-onboarding.ts";
 import { TrustlessWorkApiError } from "../../lib/trustless-work.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
@@ -28,15 +33,17 @@ export function getEscrowErrorStatus(error: unknown): { status: number; message:
 }
 
 type DepositParty = { id: string; email: string; stellarPublicKey: string | null };
+type EscrowProperty = OnboardingPropertySnapshot & { name: string; reviewWindowHours?: number };
 type EscrowRecordData = { id: string; depositRequestId: string; contractId: string; engagementId: string; deployTxHash: string | null; fundTxHash: string | null; [key: string]: unknown };
 type DepositWithRelations = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; amount: unknown; currency: string; status: DepositStatus;
-  host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: { name: string } | null;
+  stayLengthDays?: number | null; stayReviewStatus?: string | null;
+  host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: EscrowProperty | null;
 };
 
 export interface EscrowDeps extends EscrowTxDeps {
   db?: {
-    depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; property: true } }): Promise<DepositWithRelations | null> };
+    depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; property: { include: { documents: true } } } }): Promise<DepositWithRelations | null> };
     escrowRecord: {
       upsert(args: { where: { depositRequestId: string }; create: Record<string, unknown>; update: Record<string, unknown> }): Promise<EscrowRecordData>;
       update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowRecordData>;
@@ -51,7 +58,7 @@ export interface EscrowDeps extends EscrowTxDeps {
 
 async function resolveCtx(depositRequestId: string, actorId: string, actorRole: EscrowActorRole, deps?: EscrowDeps) {
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EscrowDeps["db"]>);
-  const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, property: true } });
+  const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, property: { include: { documents: true } } } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
   const allowed = actorRole === "ADMIN_MEDIATOR" || (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
   if (!allowed) throw new EscrowServiceError("Forbidden.", 403);
@@ -63,11 +70,35 @@ async function resolveCtx(depositRequestId: string, actorId: string, actorRole: 
   };
 }
 
+function assertHostOnboardingReady(deposit: DepositWithRelations): void {
+  const readiness = evaluatePropertyOnboarding(deposit.property ?? {});
+  if (!readiness.ready) {
+    throw new EscrowServiceError(
+      `Host onboarding is incomplete. ${formatOnboardingBlockers(readiness)}`,
+      422,
+    );
+  }
+}
+
+function assertStayReviewAllowsFunding(deposit: DepositWithRelations): void {
+  if (deposit.stayReviewStatus === "PENDING_REVIEW") {
+    throw new EscrowServiceError(
+      "Long stay requires manual review before funding the deposit.",
+      409,
+    );
+  }
+  if (deposit.stayReviewStatus === "REJECTED") {
+    throw new EscrowServiceError("Long stay review was rejected. The deposit cannot be funded.", 409);
+  }
+}
+
 export async function deployDepositEscrow({ depositRequestId, actorId, actorRole }: EscrowActionActor, deps?: EscrowDeps) {
   const { db, deposit, tx, platformAddress, transitionStatus } = await resolveCtx(depositRequestId, actorId, actorRole, deps);
   if (deposit.status !== "DRAFT" && deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Cannot deploy escrow for deposit in status ${deposit.status}.`, 409);
-  if (deposit.escrowRecord) return { escrow: deposit.escrowRecord, deposit };
   if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked before deploying escrow.", 400);
+  assertHostOnboardingReady(deposit);
+  assertStayReviewAllowsFunding(deposit);
+  if (deposit.escrowRecord) return { escrow: deposit.escrowRecord, deposit };
 
   const tw = tx.trustlessWork;
   const hostPublicKey = await tx.ensureWallet(deposit.host.id, deposit.host.email);
@@ -118,6 +149,8 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
     const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
     if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
   }
+  assertHostOnboardingReady(deposit);
+  assertStayReviewAllowsFunding(deposit);
 
   const escrow = deposit.escrowRecord ?? (await deployDepositEscrow({ depositRequestId, actorId, actorRole }, deps)).escrow;
   const guestPublicKey = await tx.ensureWallet(deposit.guest.id, deposit.guest.email);

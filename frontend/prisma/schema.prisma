@@ -27,6 +27,38 @@ enum PropertyType {
   OTHER
 }
 
+enum PropertyDocumentType {
+  ICT_DGT
+  MUNICIPAL_PATENT
+  LAND_USE
+  HEALTH
+  FIRE
+  CONDO
+}
+
+enum PropertyDocumentStatus {
+  PENDING
+  SUBMITTED
+  VERIFIED
+  REJECTED
+  EXPIRED
+  NOT_APPLICABLE
+}
+
+enum IctVerificationStatus {
+  NOT_SUBMITTED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum StayReviewStatus {
+  NOT_REQUIRED
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+}
+
 enum DepositStatus {
   DRAFT
   PENDING_FUND
@@ -118,6 +150,12 @@ model Property {
   defaultDepositAmount       Decimal?     @db.Decimal(18, 6)
   reviewWindowHours          Int          @default(48)
   arrivalEvidenceWindowHours Int          @default(2)
+  ictVerificationStatus      IctVerificationStatus @default(NOT_SUBMITTED)
+  ictVerifiedAt              DateTime?
+  swornDeclarationAcceptedAt DateTime?
+  swornDeclarationVersion    String?
+  accessibilityFeatures      String[]     @default([])
+  accessibilityNotes         String?
   isActive                   Boolean      @default(true)
   isPublic                   Boolean      @default(false)
   createdAt                  DateTime     @default(now())
@@ -126,10 +164,12 @@ model Property {
   host            User             @relation(fields: [hostId], references: [id], onDelete: Restrict)
   depositRequests DepositRequest[]
   stayRequests    StayRequest[]
+  documents       PropertyDocument[]
 
   @@index([hostId])
   @@index([type])
   @@index([isPublic, isActive])
+  @@index([ictVerificationStatus])
 }
 
 model StayRequest {
@@ -159,6 +199,29 @@ model StayRequest {
   @@index([propertyId])
 }
 
+model PropertyDocument {
+  id               String                 @id @default(cuid())
+  propertyId       String
+  type             PropertyDocumentType
+  status           PropertyDocumentStatus @default(PENDING)
+  documentNumber   String?
+  documentUrl      String?
+  issuedAt         DateTime?
+  expiresAt        DateTime?
+  submittedAt      DateTime?
+  verifiedAt       DateTime?
+  rejectionReason  String?
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  property Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+
+  @@unique([propertyId, type])
+  @@index([propertyId, status])
+  @@index([status])
+  @@index([expiresAt])
+}
+
 model DepositRequest {
   id                    String        @id @default(cuid())
   publicSlug            String        @unique
@@ -173,6 +236,11 @@ model DepositRequest {
   status                DepositStatus @default(DRAFT)
   checkInAt             DateTime
   checkoutAt            DateTime
+  stayLengthDays        Int           @default(0)
+  stayReviewStatus      StayReviewStatus @default(NOT_REQUIRED)
+  stayReviewNote        String?
+  stayReviewedAt        DateTime?
+  stayReviewedById      String?
   checkedInAt           DateTime?
   arrivalEvidenceEndsAt DateTime?
   reviewDeadlineAt      DateTime?
@@ -195,6 +263,7 @@ model DepositRequest {
   @@index([status])
   @@index([checkoutAt])
   @@index([status, checkoutAt])
+  @@index([stayReviewStatus])
   @@index([propertyId])
   @@index([hostId])
   @@index([guestId])
