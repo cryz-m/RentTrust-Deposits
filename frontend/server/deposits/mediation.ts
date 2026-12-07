@@ -1,6 +1,11 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
+import type { DepositHoldRecord } from "../compliance/holds.ts";
+import {
+  assertReleaseAllowed,
+  type ReleaseGuardStore,
+} from "../compliance/release-guard.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
@@ -25,7 +30,7 @@ export interface ResolveDisputeSplitInput {
 }
 
 export interface MediationDeps extends EscrowTxDeps {
-  db?: {
+  db?: ReleaseGuardStore & {
     depositRequest: {
       findMany(args: Record<string, unknown>): Promise<DepositData[]>;
       findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null>;
@@ -35,6 +40,8 @@ export interface MediationDeps extends EscrowTxDeps {
   };
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
+  listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
+  isComplianceKillSwitchEnabled?: () => boolean;
 }
 
 const getDb = async (deps?: MediationDeps) => deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<MediationDeps["db"]>);
@@ -66,6 +73,19 @@ export async function resolveDisputeSplit(
   if (Math.abs(hostAmount + guestAmount - Number(deposit.amount)) >= 0.0001) throw new EscrowServiceError("Split amounts must equal the total deposit amount.", 400);
 
   if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked before resolving a dispute.", 400);
+  await assertReleaseAllowed(
+    {
+      depositRequestId: deposit.id,
+      actorId: mediatorId,
+      actorRole: mediatorRole,
+      operation: "mediation",
+    },
+    {
+      db,
+      listActiveHolds: deps?.listActiveHolds,
+      isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
+    },
+  );
   const tx = resolveEscrowTxDeps(deps);
   const rail = deps?.paymentRail ?? getPaymentRailProvider();
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;

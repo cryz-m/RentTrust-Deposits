@@ -1,6 +1,11 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import type { EscrowFeeBreakdown } from "../../lib/escrow-fees.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
+import type { DepositHoldRecord } from "../compliance/holds.ts";
+import {
+  assertReleaseAllowed,
+  type ReleaseGuardStore,
+} from "../compliance/release-guard.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
@@ -30,16 +35,17 @@ export interface ExtendDepositInput {
   depositRequestId: string; actorId: string; actorRole: EscrowActorRole; newCheckoutAt: Date; reason?: string;
 }
 export interface LifecycleDeps extends EscrowTxDeps {
-  db?: {
+  db?: ReleaseGuardStore & {
     depositRequest: {
       findUnique(args: { where: { id: string }; include: Record<string, boolean> }): Promise<unknown>;
       update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<unknown>;
     };
     escrowRecord?: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
-    auditEvent?: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
   };
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
+  listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
+  isComplianceKillSwitchEnabled?: () => boolean;
 }
 
 export async function cancelDepositBeforeCheckIn(
@@ -63,6 +69,20 @@ export async function cancelDepositBeforeCheckIn(
   let fees: EscrowFeeBreakdown | null = null;
 
   if (deposit.status === "FUNDED" && escrow) {
+    await assertReleaseAllowed(
+      {
+        depositRequestId: deposit.id,
+        actorId,
+        actorRole,
+        operation: "cancel",
+        reason,
+      },
+      {
+        db,
+        listActiveHolds: deps?.listActiveHolds,
+        isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
+      },
+    );
     const tx = resolveEscrowTxDeps(deps);
     const rail = deps?.paymentRail ?? getPaymentRailProvider();
     const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail });

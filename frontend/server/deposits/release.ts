@@ -2,24 +2,13 @@ import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposi
 import { computeEscrowFees } from "../../lib/escrow-fees.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
+import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
-  COMPLIANCE_AUDIT_EVENTS,
-  recordComplianceAudit,
-  safeAuditReason,
-  type ComplianceAuditEventData,
-} from "../compliance/audit.ts";
-import {
-  COMPLIANCE_KILL_SWITCH_MESSAGE,
-  isComplianceKillSwitchEnabled,
-} from "../compliance/controls.ts";
-import {
-  listActiveHolds,
-  type DepositHoldRecord,
-  type DepositHoldStore,
-} from "../compliance/holds.ts";
+  assertReleaseAllowed,
+  type ReleaseGuardStore,
+} from "../compliance/release-guard.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
-import { logStructured } from "../observability/logger.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -41,11 +30,9 @@ export interface ReleaseDepositInput {
 }
 
 export interface ReleaseDepositDeps extends EscrowTxDeps {
-  db?: {
+  db?: ReleaseGuardStore & {
     depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true } }): Promise<DepositData | null> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
-    depositHold: Pick<DepositHoldStore["depositHold"], "findMany">;
-    auditEvent: { create(args: { data: ComplianceAuditEventData }): Promise<unknown> };
   };
   paymentRail?: Pick<PaymentRailProvider, "initiatePayout">;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
@@ -93,60 +80,25 @@ export async function approveAndReleaseDeposit(
     || (actorRole === "HOST" && actorId === deposit.hostId);
   if (!authorized) throw new EscrowServiceError("Forbidden.", 403);
 
-  const compliancePaused = deps?.isComplianceKillSwitchEnabled ?? (() => isComplianceKillSwitchEnabled());
-  if (compliancePaused()) {
-    await recordComplianceAudit(db, {
+  await assertReleaseAllowed(
+    {
       depositRequestId: deposit.id,
-      actorId: isAutoRelease ? null : (actorId ?? null),
-      actorRole: isAutoRelease ? null : (actorRole ?? null),
-      eventType: COMPLIANCE_AUDIT_EVENTS.RELEASE_BLOCKED_KILL_SWITCH,
-      metadata: {
-        reason: COMPLIANCE_KILL_SWITCH_MESSAGE,
-        isAutoRelease,
-        actorLabel: isAutoRelease ? "SYSTEM_CRON" : null,
-      },
-    });
-    logStructured("warn", "deposit_release_blocked_kill_switch", {
-      depositId: deposit.id,
+      actorId,
+      actorRole,
+      operation: isAutoRelease ? "auto-release" : "manual-release",
+      reason,
       isAutoRelease,
-    });
-    throw new EscrowServiceError(COMPLIANCE_KILL_SWITCH_MESSAGE, 423);
-  }
+    },
+    {
+      db,
+      listActiveHolds: deps?.listActiveHolds,
+      isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
+    },
+  );
 
   if (!deposit.escrowRecord) throw new EscrowServiceError("Escrow record not found for deposit.", 409);
   if (!canTransitionDepositStatus(deposit.status, "RELEASED")) {
     throw new EscrowServiceError(`Cannot release deposit in status ${deposit.status}.`, 409);
-  }
-
-  const listHolds =
-    deps?.listActiveHolds ??
-    ((depositRequestId: string) =>
-      listActiveHolds(
-        depositRequestId,
-        deps?.db ? { db: deps.db as unknown as DepositHoldStore } : undefined,
-      ));
-  const activeHolds = await listHolds(deposit.id);
-  if (activeHolds.length > 0) {
-    const holdTypes = [...new Set(activeHolds.map((hold) => hold.type))];
-    await recordComplianceAudit(db, {
-      depositRequestId: deposit.id,
-      actorId: isAutoRelease ? null : (actorId ?? null),
-      actorRole: isAutoRelease ? null : (actorRole ?? null),
-      eventType: COMPLIANCE_AUDIT_EVENTS.RELEASE_BLOCKED_BY_HOLD,
-      metadata: {
-        reason: safeAuditReason(reason) ?? "Active compliance hold blocks release.",
-        holdIds: activeHolds.map((hold) => hold.id),
-        holdTypes,
-        isAutoRelease,
-        actorLabel: isAutoRelease ? "SYSTEM_CRON" : null,
-      },
-    });
-    logStructured("warn", "deposit_release_blocked_by_hold", {
-      depositId: deposit.id,
-      holdIds: activeHolds.map((hold) => hold.id),
-      holdTypes,
-    });
-    throw new EscrowServiceError(`Release blocked by active ${holdTypes.join(", ")} hold.`, 409);
   }
 
   const tx = resolveEscrowTxDeps(deps);

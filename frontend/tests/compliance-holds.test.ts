@@ -199,6 +199,8 @@ test("manual release rejects an active hold and succeeds after dual-control rele
   assert.equal(blockedAudit?.actorId, "host_1");
   assert.equal(blockedAudit?.actorRole, "HOST");
   assert.deepEqual(blockedAudit?.metadata?.holdIds, [hold.id]);
+  assert.equal(blockedAudit?.metadata?.operation, "manual-release");
+  assert.equal(blockedAudit?.metadata?.isAutoRelease, false);
 
   await requestHoldRelease(
     {
@@ -555,6 +557,7 @@ test("compliance kill switch blocks manual release even without active holds", a
   assert.equal(audit?.actorId, "host_1");
   assert.equal(audit?.actorRole, "HOST");
   assert.equal(audit?.metadata?.reason, "Compliance kill switch is active; releases are paused.");
+  assert.equal(audit?.metadata?.operation, "manual-release");
 });
 
 test("kill switch helper accepts explicit truthy values only", () => {

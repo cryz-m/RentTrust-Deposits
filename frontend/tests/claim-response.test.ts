@@ -24,6 +24,8 @@ function createHarness() {
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async ({ where }) => { linkedEvidence.push(...where.id.in); return { count: where.id.in.length }; } },
+      depositHold: { findMany: async () => [] },
+      auditEvent: { create: async ({ data }) => data },
     },
     paymentRail: { initiatePayout: async (input) => { payouts.push({ amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey }); return { payoutId: "pay_1", depositRequestId: "dep_1", status: "COMPLETED", mode: "simulated", method: "SINPE", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref_1" }; } },
     notify: (async (input: { to: string; template: string }) => { notifications.push({ to: input.to, template: input.template }); return { sent: true }; }) as unknown as ClaimResponseDeps["notify"],
