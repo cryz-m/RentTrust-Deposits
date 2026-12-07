@@ -14,6 +14,7 @@ function createHarness(status: DepositStatus = "FUNDED", withEscrow = true) {
     : null;
   const deposit = {
     id: "dep_1", publicSlug: "villa-azul", currency: "USDC", hostId: "host_1", guestId: "guest_1", guestEmail: "guest@example.com", amount: "300.000000", status,
+    checkInAt: new Date(currentCheckout.getTime() - 2 * 86_400_000),
     checkoutAt: currentCheckout, reviewDeadlineAt: null as Date | null, property: { reviewWindowHours: 48 },
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: "GHOST_KEY" },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: "GGUEST_KEY" }, escrowRecord,

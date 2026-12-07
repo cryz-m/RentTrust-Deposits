@@ -1,23 +1,54 @@
+import {
+  evaluatePropertyOnboarding,
+  normalizeAccessibilityFeatures,
+  normalizeAccessibilityNotes,
+  type IctVerificationStatus,
+  type OnboardingDocumentView,
+  type OnboardingReadiness,
+  type PropertyDocumentType,
+} from "../../lib/property-onboarding.ts";
+
 export const PROPERTY_TYPES = ["HOTEL", "AIRBNB", "VACATION_RENTAL", "OTHER"] as const;
 export const PROPERTY_CURRENCIES = ["USD", "CRC", "USDC"] as const;
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 export type PropertyCurrency = (typeof PROPERTY_CURRENCIES)[number];
 export interface PropertyMetadata { summary?: string; photoUrl?: string; coveredConcepts?: string[]; masterItemPhotos?: string[]; }
 
+export interface PropertyDocumentSummary {
+  type: PropertyDocumentType;
+  status: string;
+  documentNumber: string | null;
+  documentUrl: string | null;
+  expiresAt: string | null;
+  verifiedAt: string | null;
+}
+
 export interface PropertyRecord {
   id: string; hostId: string; name: string; type: PropertyType; description: string | null; address: string | null;
   countryCode: string; currency: string; defaultDepositAmount: unknown; reviewWindowHours: number;
-  arrivalEvidenceWindowHours: number; isActive: boolean; isPublic?: boolean; createdAt?: Date | string; updatedAt?: Date | string;
+  arrivalEvidenceWindowHours: number; isActive: boolean; isPublic?: boolean;
+  ictVerificationStatus?: IctVerificationStatus | string | null; ictVerifiedAt?: Date | string | null;
+  swornDeclarationAcceptedAt?: Date | string | null; swornDeclarationVersion?: string | null;
+  accessibilityFeatures?: string[] | null; accessibilityNotes?: string | null;
+  documents?: Array<{ type: string; status: string; documentNumber?: string | null; documentUrl?: string | null; expiresAt?: Date | string | null; verifiedAt?: Date | string | null }> | null;
+  createdAt?: Date | string; updatedAt?: Date | string;
 }
-export interface PropertyDto extends Omit<PropertyRecord, "defaultDepositAmount"> { defaultDepositAmount: number | null; metadata: PropertyMetadata; }
+export interface PropertyDto extends Omit<PropertyRecord, "defaultDepositAmount"> {
+  defaultDepositAmount: number | null; metadata: PropertyMetadata;
+  accessibilityFeatures: string[]; accessibilityNotes: string | null;
+  ictVerificationStatus: IctVerificationStatus; ictVerifiedAt: string | null;
+  swornDeclarationAcceptedAt: string | null; swornDeclarationVersion: string | null;
+  documents: OnboardingDocumentView[]; onboarding: OnboardingReadiness;
+}
 export interface CreatePropertyInput {
   name?: unknown; type?: unknown; description?: string | null; metadata?: PropertyMetadata; address?: string | null;
   countryCode?: string; currency?: unknown; defaultDepositAmount?: unknown; reviewWindowHours?: unknown; arrivalEvidenceWindowHours?: unknown;
+  accessibilityFeatures?: unknown; accessibilityNotes?: unknown;
 }
 export interface UpdatePropertyInput extends CreatePropertyInput { isActive?: boolean; isPublic?: unknown; }
 export interface PropertyDeps { db?: { property: {
-  findMany(args: { where: { hostId: string; isActive: boolean }; orderBy: { createdAt: "desc" } }): Promise<PropertyRecord[]>;
-  findUnique(args: { where: { id: string } }): Promise<PropertyRecord | null>;
+  findMany(args: { where: { hostId: string; isActive: boolean }; orderBy: { createdAt: "desc" }; include?: { documents: true } }): Promise<PropertyRecord[]>;
+  findUnique(args: { where: { id: string }; include?: { documents: true } }): Promise<PropertyRecord | null>;
   create(args: { data: Record<string, unknown> }): Promise<PropertyRecord>;
   update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<PropertyRecord>;
 }; }; }
@@ -64,9 +95,28 @@ export function parsePropertyDescription(raw: string | null | undefined): Proper
   return { summary: trimmed };
 }
 
-const toDto = (r: PropertyRecord): PropertyDto => ({
-  ...r, defaultDepositAmount: r.defaultDepositAmount == null ? null : Number(r.defaultDepositAmount), metadata: parsePropertyDescription(r.description),
-});
+const toIso = (value: Date | string | null | undefined): string | null => {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+const toDto = (r: PropertyRecord): PropertyDto => {
+  const onboarding = evaluatePropertyOnboarding(r);
+  return {
+    ...r,
+    defaultDepositAmount: r.defaultDepositAmount == null ? null : Number(r.defaultDepositAmount),
+    metadata: parsePropertyDescription(r.description),
+    accessibilityFeatures: Array.isArray(r.accessibilityFeatures) ? r.accessibilityFeatures : [],
+    accessibilityNotes: r.accessibilityNotes ?? null,
+    ictVerificationStatus: onboarding.ictVerificationStatus,
+    ictVerifiedAt: toIso(r.ictVerifiedAt),
+    swornDeclarationAcceptedAt: toIso(r.swornDeclarationAcceptedAt),
+    swornDeclarationVersion: r.swornDeclarationVersion ?? null,
+    documents: onboarding.documents,
+    onboarding,
+  };
+};
 
 async function getDb(deps?: PropertyDeps) {
   return deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<PropertyDeps["db"]>);
@@ -95,10 +145,28 @@ function parseReviewWindowHours(v: unknown): number {
   if (!Number.isInteger(n) || n < 1 || n > 168) throw new PropertyServiceError("Review window hours must be between 1 and 168.", 400);
   return n;
 }
+function parseAccessibilityFeaturesInput(v: unknown): string[] {
+  try {
+    return normalizeAccessibilityFeatures(v);
+  } catch (error) {
+    throw new PropertyServiceError(error instanceof Error ? error.message : "Invalid accessibility features.", 400);
+  }
+}
+function parseAccessibilityNotesInput(v: unknown): string | null {
+  try {
+    return normalizeAccessibilityNotes(v);
+  } catch (error) {
+    throw new PropertyServiceError(error instanceof Error ? error.message : "Invalid accessibility notes.", 400);
+  }
+}
 
 export async function listHostProperties(hostId: string, deps?: PropertyDeps): Promise<PropertyDto[]> {
   const db = await getDb(deps);
-  return (await db.property.findMany({ where: { hostId, isActive: true }, orderBy: { createdAt: "desc" } })).map(toDto);
+  return (await db.property.findMany({
+    where: { hostId, isActive: true },
+    orderBy: { createdAt: "desc" },
+    include: { documents: true },
+  })).map(toDto);
 }
 
 export async function createHostProperty(hostId: string, input: CreatePropertyInput, deps?: PropertyDeps): Promise<PropertyDto> {
@@ -114,6 +182,8 @@ export async function createHostProperty(hostId: string, input: CreatePropertyIn
       defaultDepositAmount: parseDepositAmount(input.defaultDepositAmount),
       reviewWindowHours: input.reviewWindowHours === undefined ? getDefaultReviewWindowHours(type) : parseReviewWindowHours(input.reviewWindowHours),
       arrivalEvidenceWindowHours: typeof input.arrivalEvidenceWindowHours === "number" ? input.arrivalEvidenceWindowHours : 2,
+      accessibilityFeatures: parseAccessibilityFeaturesInput(input.accessibilityFeatures),
+      accessibilityNotes: parseAccessibilityNotesInput(input.accessibilityNotes),
     },
   });
   return toDto(created);
@@ -121,7 +191,7 @@ export async function createHostProperty(hostId: string, input: CreatePropertyIn
 
 async function requireOwnedProperty(hostId: string, propertyId: string, deps?: PropertyDeps) {
   const db = await getDb(deps);
-  const existing = await db.property.findUnique({ where: { id: propertyId } });
+  const existing = await db.property.findUnique({ where: { id: propertyId }, include: { documents: true } });
   if (!existing) throw new PropertyServiceError("Property not found.", 404);
   if (existing.hostId !== hostId) throw new PropertyServiceError("You do not have permission to modify this property.", 403);
   return db;
@@ -143,11 +213,15 @@ export async function updateHostProperty(hostId: string, propertyId: string, inp
     data.isPublic = input.isPublic;
   }
   if (typeof input.countryCode === "string" && input.countryCode.trim()) data.countryCode = input.countryCode.trim().toUpperCase();
+  if (input.accessibilityFeatures !== undefined) data.accessibilityFeatures = parseAccessibilityFeaturesInput(input.accessibilityFeatures);
+  if (input.accessibilityNotes !== undefined) data.accessibilityNotes = parseAccessibilityNotesInput(input.accessibilityNotes);
   if (typeof input.isActive === "boolean") data.isActive = input.isActive;
-  return toDto(await db.property.update({ where: { id: propertyId }, data }));
+  const updated = await db.property.update({ where: { id: propertyId }, data });
+  return toDto((await db.property.findUnique({ where: { id: propertyId }, include: { documents: true } })) ?? updated);
 }
 
 export async function deactivateHostProperty(hostId: string, propertyId: string, deps?: PropertyDeps): Promise<PropertyDto> {
   const db = await requireOwnedProperty(hostId, propertyId, deps);
-  return toDto(await db.property.update({ where: { id: propertyId }, data: { isActive: false } }));
+  const updated = await db.property.update({ where: { id: propertyId }, data: { isActive: false } });
+  return toDto((await db.property.findUnique({ where: { id: propertyId }, include: { documents: true } })) ?? updated);
 }

@@ -15,6 +15,7 @@ import {
 interface DepositItem {
   id: string; publicSlug: string; guestEmail: string; guestName?: string | null; reservationCode?: string | null;
   amount: string | number; currency: string; status: string; checkInAt: string; checkoutAt: string;
+  stayLengthDays?: number; stayReviewStatus?: string;
   reviewDeadlineAt?: string | null; property?: { name: string } | null; evidenceFiles?: Array<{ id: string; stage: string }>;
 }
 
@@ -148,6 +149,8 @@ export function HostDashboard() {
                       <span>{formatDate(deposit.checkInAt)} → {formatDate(deposit.checkoutAt)}</span>
                       {deposit.reservationCode && <span>Reserva {deposit.reservationCode}</span>}
                       <span className={arrivalCount > 0 ? "font-medium text-emerald-700" : "text-slate-500"}>{arrivalCount > 0 ? `Fotos de llegada: ${arrivalCount}` : "Sin fotos de llegada"}</span>
+                      {deposit.stayReviewStatus === "PENDING_REVIEW" && <span className="font-medium text-amber-700">Estadía larga en revisión</span>}
+                      {deposit.stayReviewStatus === "REJECTED" && <span className="font-medium text-rose-700">Estadía larga rechazada</span>}
                       {countdown && !matchesDashboardTab(deposit.status, "completed") && <span className="font-medium text-amber-700">{countdown}</span>}
                     </div>
                   </div>

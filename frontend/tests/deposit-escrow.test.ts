@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
+import type { OnboardingPropertySnapshot } from "../lib/property-onboarding.ts";
+import { TrustlessWorkClient } from "../lib/trustless-work.ts";
 import { EscrowServiceError, deployDepositEscrow, fundDepositEscrow, type EscrowDeps } from "../server/deposits/escrow.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
+import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
-function createHarness(status: DepositStatus = "DRAFT", withEscrow = false) {
+function createHarness(
+  status: DepositStatus = "DRAFT",
+  withEscrow = false,
+  property: OnboardingPropertySnapshot & { name: string } = { name: "Villa Azul", ...completeOnboarding() },
+) {
   const auditEvents: Array<Record<string, unknown>> = [];
   const tw = createEscrowTestDeps();
   const deposit = {
     id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250.000000", currency: "USDC", status,
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
-    property: { name: "Villa Azul" },
+    property,
     escrowRecord: withEscrow ? { id: "esc_1", depositRequestId: "dep_1", contractId: "CESCROWTEST", engagementId: "rt_dep_1", deployTxHash: "tx_deploy", fundTxHash: null } : null,
   };
   let upserted: Record<string, unknown> | null = null;
@@ -72,4 +79,78 @@ test("rejects unauthorized actor and invalid deposit states", async () => {
   const { deps } = createHarness("DRAFT", false);
   await assert.rejects(() => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "other_user", actorRole: "GUEST" }, deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 403);
   await assert.rejects(() => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 409);
+});
+
+test("fundDepositEscrow refuses HOST, ADMIN_MEDIATOR and unrelated guests before building any transaction", async () => {
+  for (const actor of [
+    { actorId: "host_1", actorRole: "HOST" as const },
+    { actorId: "admin_1", actorRole: "ADMIN_MEDIATOR" as const },
+    { actorId: "guest_2", actorRole: "GUEST" as const },
+  ]) {
+    const { deps, tw, auditEvents } = createHarness("PENDING_FUND", true);
+    await assert.rejects(
+      () => fundDepositEscrow({ depositRequestId: "dep_1", ...actor }, deps),
+      (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+    );
+    assert.deepEqual(tw.calls, [], `${actor.actorRole} must not reach Trustless Work`);
+    assert.deepEqual(tw.sent, [], `${actor.actorRole} must not submit a transaction`);
+    assert.deepEqual(tw.verified, []);
+    assert.equal(auditEvents.length, 0);
+  }
+});
+
+test("fundDepositEscrow fails closed when Horizon does not confirm the live transaction", async () => {
+  const { deps, tw, auditEvents } = createHarness("PENDING_FUND", true);
+  const verified: string[] = [];
+  const failing: EscrowDeps = {
+    ...deps,
+    verifyTx: async (txHash) => {
+      verified.push(txHash);
+      throw new Error(`Transaction ${txHash} failed on Horizon (successful: false).`);
+    },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, failing),
+    /failed on Horizon/,
+  );
+  assert.deepEqual(verified, [tw.sent.find((t) => t.operation === "fundEscrow")!.txHash]);
+  assert.equal(auditEvents.length, 0, "a failed live transaction must not transition the deposit");
+});
+
+test("fundDepositEscrow skips Horizon verification for simulated transactions", async () => {
+  const { deps, auditEvents } = createHarness("PENDING_FUND", true);
+  const simulated: EscrowDeps = {
+    ...deps,
+    trustlessWork: new TrustlessWorkClient({ apiKey: "replace-with-test-key", platformFeePercent: 1 }),
+    verifyTx: async () => {
+      throw new Error("simulated transactions must not be verified on Horizon");
+    },
+  };
+  const res = await fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, simulated);
+  assert.match(String(res.escrow.fundTxHash), /^[a-f0-9]{64}$/);
+  assert.equal(auditEvents[0].toStatus, "FUNDED");
+});
+
+test("deploying and funding are blocked when the host onboarding gate is incomplete", async () => {
+  const { deps } = createHarness("DRAFT", false, {
+    name: "Villa Azul",
+    ictVerificationStatus: "NOT_SUBMITTED",
+    swornDeclarationAcceptedAt: null,
+    documents: [],
+  });
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deps),
+    (error: unknown) => error instanceof EscrowServiceError && error.status === 422 && /onboarding is incomplete/i.test(error.message),
+  );
+
+  const { deps: fundDeps } = createHarness("PENDING_FUND", true, {
+    name: "Villa Azul",
+    ictVerificationStatus: "NOT_SUBMITTED",
+    swornDeclarationAcceptedAt: null,
+    documents: [],
+  });
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, fundDeps),
+    (error: unknown) => error instanceof EscrowServiceError && error.status === 422 && /onboarding is incomplete/i.test(error.message),
+  );
 });

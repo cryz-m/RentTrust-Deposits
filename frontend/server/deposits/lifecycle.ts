@@ -4,6 +4,7 @@ import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } 
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
 import { releaseEscrowToGuest, type DepositData as ReleasableDeposit } from "./release.ts";
+import { classifyStayLength } from "./stay-policy.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
 
 type EscrowData = {
@@ -13,7 +14,8 @@ type EscrowData = {
 };
 type CancelDeposit = ReleasableDeposit;
 type ExtendDeposit = {
-  id: string; hostId: string; status: DepositStatus; checkoutAt: Date;
+  id: string; hostId: string; status: DepositStatus; checkInAt?: Date; checkoutAt: Date;
+  stayReviewStatus?: string | null;
   property: { reviewWindowHours: number };
 };
 
@@ -88,14 +90,27 @@ export async function extendDepositDates(
   if (actorRole !== "ADMIN_MEDIATOR" && !(actorRole === "HOST" && deposit.hostId === actorId)) throw new EscrowServiceError("Forbidden.", 403);
   if (!EXTENDABLE.includes(deposit.status)) throw new EscrowServiceError(`Cannot extend stay in status ${deposit.status}.`, 409);
   if (newCheckoutAt.getTime() <= deposit.checkoutAt.getTime()) throw new EscrowServiceError("newCheckoutAt must be strictly greater than current checkoutAt.", 400);
+  const checkInAt = deposit.checkInAt instanceof Date && !Number.isNaN(deposit.checkInAt.getTime())
+    ? deposit.checkInAt
+    : new Date(deposit.checkoutAt.getTime() - 86_400_000);
+  const stay = classifyStayLength(checkInAt, newCheckoutAt);
+  if (stay.blocked) throw new EscrowServiceError(stay.message ?? "Stay length is not allowed.", 422);
 
   const reviewDeadlineAt = new Date(newCheckoutAt.getTime() + deposit.property.reviewWindowHours * 3600_000);
-  const updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: { checkoutAt: newCheckoutAt, reviewDeadlineAt } });
+  const stayReviewStatus = stay.reviewRequired ? "PENDING_REVIEW" : "NOT_REQUIRED";
+  const updatedDeposit = await db.depositRequest.update({
+    where: { id: deposit.id },
+    data: { checkoutAt: newCheckoutAt, reviewDeadlineAt, stayLengthDays: stay.days, stayReviewStatus },
+  });
   await db.auditEvent!.create({
     data: {
       depositRequestId: deposit.id, actorId, actorRole, eventType: "STAY_EXTENDED", fromStatus: deposit.status, toStatus: deposit.status,
-      metadata: { previousCheckoutAt: deposit.checkoutAt.toISOString(), newCheckoutAt: newCheckoutAt.toISOString(), newReviewDeadlineAt: reviewDeadlineAt.toISOString(), reason: reason ?? null },
+      metadata: {
+        previousCheckoutAt: deposit.checkoutAt.toISOString(), newCheckoutAt: newCheckoutAt.toISOString(),
+        newReviewDeadlineAt: reviewDeadlineAt.toISOString(), reason: reason ?? null,
+        stayLengthDays: stay.days, stayReviewStatus,
+      },
     },
   });
-  return { deposit: updatedDeposit, reviewDeadlineAt };
+  return { deposit: updatedDeposit, reviewDeadlineAt, stayLengthDays: stay.days, stayReviewStatus };
 }

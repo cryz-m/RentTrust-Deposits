@@ -14,6 +14,7 @@ interface DashboardShellProps {
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Estadías" },
   { href: "/dashboard/properties", label: "Propiedades" },
+  { href: "/dashboard/onboarding", label: "Requisitos" },
   { href: "/dashboard/deposits/new", label: "Nuevo depósito" },
 ] as const;
 
