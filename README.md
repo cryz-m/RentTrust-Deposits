@@ -9,6 +9,7 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
   - `docs/escrow-roles.md` — Escrow roles and milestone responsibilities.
   - `docs/payment-rails.md` — Card/SINPE/USDC funding rails and settlement flow.
   - `docs/legal-compliance-cr.md` — Costa Rica legal consent and compliance notes.
+  - `docs/kyc-pii.md` — KYC identity storage, encryption, access, retention, and notes backfill.
 
 ## Local Setup
 
@@ -50,7 +51,7 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
    pnpm db:migrate:deploy
    ```
 
-4. Vercel Cron (`frontend/vercel.json`) invokes `GET /api/cron/auto-release` every 15 minutes (`*/15 * * * *`) using `Authorization: Bearer <CRON_SECRET>`.
+4. Vercel Cron (`frontend/vercel.json`) invokes `GET /api/cron/auto-release` every 15 minutes (`*/15 * * * *`) and `GET /api/cron/kyc-retention` daily at 03:00 UTC, using `Authorization: Bearer <CRON_SECRET>`.
 5. Verify deployment health via `GET /api/health` and sponsor XLM balance via `GET /api/stellar/sponsor-health` (authenticated with `CRON_SECRET`).
 6. Server logs emit single-line JSON via `logStructured` (`frontend/server/observability/logger.ts`); when `SENTRY_DSN` is set, `captureServerError` forwards error events to Sentry.
 
