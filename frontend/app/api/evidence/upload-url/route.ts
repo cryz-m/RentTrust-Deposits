@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/server/db";
 import { getArrivalWindowState, validateArrivalEvidenceUpload } from "@/server/deposits/arrival";
 import { EscrowServiceError } from "@/server/deposits/escrow";
-import { EvidenceValidationError, buildEvidenceStorageKey, canActorAccessDeposit, createPresignedStorageUrl, getEvidenceActor, validateEvidenceUploadInput } from "@/server/storage/presigned-s3";
+import { EvidenceValidationError, buildEvidenceStorageKey, canActorAccessDeposit, createPresignedEvidenceUpload, getEvidenceActor, validateEvidenceUploadInput } from "@/server/storage/presigned-s3";
 
 const TTL_SECONDS = 300;
 
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     }
 
     const storageKey = buildEvidenceStorageKey(validated);
-    const uploadUrl = createPresignedStorageUrl({ method: "PUT", key: storageKey, expiresInSeconds: TTL_SECONDS });
+    const upload = createPresignedEvidenceUpload({ key: storageKey, sizeBytes: validated.sizeBytes, sha256Hash: validated.sha256Hash, expiresInSeconds: TTL_SECONDS });
     const evidence = await prisma.evidenceFile.create({
       data: {
         depositRequestId: deposit.id,
@@ -56,7 +56,12 @@ export async function POST(request: Request) {
       select: { id: true, storageKey: true },
     });
 
-    return NextResponse.json({ evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl, expiresInSeconds: TTL_SECONDS }, { status: 201 });
+    // The client must PUT with `uploadHeaders` (size + checksum are signed), then call
+    // POST /api/evidence/:id/confirm so the server re-hashes the stored object.
+    return NextResponse.json(
+      { evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl: upload.url, uploadHeaders: { "x-amz-checksum-sha256": upload.headers["x-amz-checksum-sha256"] }, expiresInSeconds: TTL_SECONDS },
+      { status: 201 },
+    );
   } catch (error) {
     if (error instanceof EvidenceValidationError) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error instanceof EscrowServiceError) return NextResponse.json({ error: error.message }, { status: error.status });

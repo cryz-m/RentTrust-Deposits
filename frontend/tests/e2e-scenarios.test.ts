@@ -51,7 +51,9 @@ test("Scenario 1: Link -> OTP -> Wallet -> Deploy & Fund -> Host approve & relea
 
   assert.equal((released.deposit as { status: string }).status, "RELEASED");
   assert.ok(released.releaseTxHash);
-  assert.equal(released.escrow.releasedToGuestAmount, 300);
+  // Net of on-chain fees: 300 - 1% platform - 0.3% Trustless Work.
+  assert.equal(released.escrow.releasedToGuestAmount, 296.1);
+  assert.equal(released.escrow.feesWithheldAmount, 3.9);
   assert.equal(released.payout.status, "COMPLETED");
   assert.ok(store.audits.some((a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_RELEASED"));
 });
@@ -75,7 +77,7 @@ test("Scenario 2: Fund -> Expired reviewDeadlineAt -> runAutoReleaseCron auto-re
 
 test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLVED_SPLIT", async () => {
   const { store, deps, depositId } = await setupFundedDeposit(400);
-  const ev = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k1", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "abc" } });
+  const ev = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k1", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "abc", verifiedAt: new Date() } });
 
   const proposed = await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "DAMAGE", claimedAmount: 120, reason: "Broken lamp", evidenceFileIds: [ev.id] }, { db: store });
   assert.equal((proposed.deposit as { status: string }).status, "CLAIM_PROPOSED");
@@ -83,15 +85,17 @@ test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLV
 
   const accepted = await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "ACCEPT" }, deps);
   assert.equal((accepted.deposit as { status: string }).status, "RESOLVED_SPLIT");
-  assert.equal(accepted.escrow?.releasedToHostAmount, 120);
-  assert.equal(accepted.escrow?.releasedToGuestAmount, 280);
+  // 394.8 distributable, split 120/280 of the gross.
+  assert.equal(accepted.escrow?.releasedToHostAmount, 118.44);
+  assert.equal(accepted.escrow?.releasedToGuestAmount, 276.36);
+  assert.equal(accepted.escrow?.feesWithheldAmount, 5.2);
   assert.ok(accepted.escrow?.releaseTxHash);
 });
 
 test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves split", async () => {
   const { store, deps, depositId } = await setupFundedDeposit(500);
-  const hostEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k2", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "def" } });
-  const guestEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "guest_1", uploaderRole: "GUEST", stage: "DISPUTE_RESPONSE", storageKey: "k3", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "ghi" } });
+  const hostEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k2", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "def", verifiedAt: new Date() } });
+  const guestEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "guest_1", uploaderRole: "GUEST", stage: "DISPUTE_RESPONSE", storageKey: "k3", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "ghi", verifiedAt: new Date() } });
 
   await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "KEYS", claimedAmount: 200, reason: "Lost smart key", evidenceFileIds: [hostEv.id] }, { db: store });
   const disputed = await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "DISPUTE", note: "Key was left in lockbox", evidenceFileIds: [guestEv.id] }, deps);
@@ -99,8 +103,10 @@ test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves s
 
   const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 75, guestAmount: 425, justification: "Shared responsibility for lockbox" }, deps);
   assert.equal((resolved.deposit as { status: string }).status, "RESOLVED_SPLIT");
-  assert.equal(resolved.escrow.releasedToHostAmount, 75);
-  assert.equal(resolved.escrow.releasedToGuestAmount, 425);
+  // 493.5 distributable, split 75/425 of the gross.
+  assert.equal(resolved.escrow.releasedToHostAmount, 74.025);
+  assert.equal(resolved.escrow.releasedToGuestAmount, 419.475);
+  assert.equal(resolved.escrow.feesWithheldAmount, 6.5);
   assert.ok(resolved.releaseTxHash);
   assert.ok(store.audits.some((a) => a.depositRequestId === depositId && a.eventType === "DISPUTE_RESOLVED_SPLIT"));
 });
@@ -116,6 +122,6 @@ test("Scenario 5: Pre-check-in cancellation (CANCELLED + refund) and stay extens
   const cancelled = await cancelDepositBeforeCheckIn({ depositRequestId: can.depositId, actorId: "guest_1", actorRole: "GUEST", reason: "Flight cancelled" }, can.deps);
   assert.equal((cancelled.deposit as { status: string }).status, "CANCELLED");
   assert.ok(cancelled.releaseTxHash);
-  assert.equal(cancelled.escrow?.releasedToGuestAmount, 250);
+  assert.equal(cancelled.escrow?.releasedToGuestAmount, 246.75);
   assert.ok(can.store.audits.some((a) => a.depositRequestId === can.depositId && a.eventType === "DEPOSIT_CANCELLED"));
 });

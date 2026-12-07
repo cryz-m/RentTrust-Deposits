@@ -6,9 +6,12 @@ import {
   buildEvidenceStorageKey,
   canActorAccessDeposit,
   createPresignedStorageUrl,
+  createPresignedEvidenceUpload,
   getEvidenceActor,
   validateEvidenceUploadInput,
+  verifyStoredEvidence,
 } from "../server/storage/presigned-s3.ts";
+import { createHash } from "node:crypto";
 
 const HASH = "a".repeat(64);
 const CFG = { endpoint: "https://account.r2.cloudflarestorage.com", bucket: "renttrust-evidences-dev", region: "auto", accessKeyId: "test-access-key", secretAccessKey: "test-secret-key" };
@@ -60,7 +63,37 @@ test("getEvidenceActor and canActorAccessDeposit enforce role and ownership", ()
   assert.equal(canActorAccessDeposit({ id: "guest_x", role: "GUEST", email: "GUEST@example.com" }, dep), true);
   assert.equal(canActorAccessDeposit({ id: "guest_2", role: "GUEST" }, dep), false);
   assert.equal(canActorAccessDeposit({ id: "med_1", role: "ADMIN_MEDIATOR" }, dep), true);
-  const req = new Request("http://localhost/api/evidence/upload-url", { headers: { "x-actor-id": "host_1", "x-actor-role": "HOST" } });
-  assert.deepEqual(getEvidenceActor(req), { id: "host_1", role: "HOST", email: null });
   assert.equal(getEvidenceActor(new Request("http://localhost/api/evidence/upload-url")), null);
+});
+
+test("getEvidenceActor ignores spoofed x-actor-* headers without a signed session", () => {
+  for (const role of ["HOST", "GUEST", "ADMIN_MEDIATOR"]) {
+    const req = new Request("http://localhost/api/evidence/upload-url", { headers: { "x-actor-id": "attacker", "x-actor-role": role, "x-actor-email": "guest@example.com" } });
+    assert.equal(getEvidenceActor(req), null);
+  }
+});
+
+test("createPresignedEvidenceUpload signs content-length and sha256 checksum into the PUT", () => {
+  const now = new Date("2026-12-04T08:00:00.000Z");
+  const upload = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", sizeBytes: 1024, sha256Hash: HASH, now, config: CFG });
+  const parsed = new URL(upload.url);
+  assert.equal(parsed.searchParams.get("X-Amz-SignedHeaders"), "content-length;host;x-amz-checksum-sha256");
+  assert.equal(upload.headers["content-length"], "1024");
+  assert.equal(upload.headers["x-amz-checksum-sha256"], Buffer.from(HASH, "hex").toString("base64"));
+  const other = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", sizeBytes: 1024, sha256Hash: "b".repeat(64), now, config: CFG });
+  assert.notEqual(parsed.searchParams.get("X-Amz-Signature"), new URL(other.url).searchParams.get("X-Amz-Signature"));
+});
+
+test("verifyStoredEvidence accepts the exact object and rejects altered or missing objects", async () => {
+  const body = Buffer.from("real evidence bytes");
+  const sha = createHash("sha256").update(body).digest("hex");
+  const serve = (bytes: Buffer | null) => (async () => (bytes ? new Response(new Uint8Array(bytes), { status: 200 }) : new Response("", { status: 404 }))) as typeof fetch;
+  const record = { storageKey: "deposits/dep_1/test.png", sizeBytes: body.length, sha256Hash: sha };
+  assert.deepEqual(await verifyStoredEvidence(record, { fetchFn: serve(body), config: CFG }), { ok: true, actualSha256: sha, actualSize: body.length });
+  const altered = await verifyStoredEvidence(record, { fetchFn: serve(Buffer.from("tampered evidence!!")), config: CFG });
+  assert.equal(altered.ok ? null : altered.reason, "HASH_MISMATCH");
+  const truncated = await verifyStoredEvidence(record, { fetchFn: serve(Buffer.from("short")), config: CFG });
+  assert.equal(truncated.ok ? null : truncated.reason, "SIZE_MISMATCH");
+  const missing = await verifyStoredEvidence(record, { fetchFn: serve(null), config: CFG });
+  assert.equal(missing.ok ? null : missing.reason, "OBJECT_NOT_FOUND");
 });

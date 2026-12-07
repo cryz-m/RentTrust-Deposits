@@ -1,0 +1,42 @@
+name: Testnet E2E
+
+# Live run against Stellar Testnet + the Trustless Work dev API (#24).
+# Manual or nightly only: it spends testnet funds and needs repository secrets.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 6 * * *"
+
+jobs:
+  testnet-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    env:
+      RT_TESTNET_E2E: "1"
+      TRUSTLESS_WORK_API_URL: https://dev.api.trustlesswork.com
+      TRUSTLESS_WORK_API_KEY: ${{ secrets.TRUSTLESS_WORK_API_KEY }}
+      TRUSTLESS_WORK_RELEASE_SIGNER_SECRET: ${{ secrets.TRUSTLESS_WORK_RELEASE_SIGNER_SECRET }}
+      TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: ${{ secrets.TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET }}
+      TRUSTLESS_WORK_PLATFORM_ADDRESS: ${{ secrets.TRUSTLESS_WORK_PLATFORM_ADDRESS }}
+      STELLAR_SPONSOR_SECRET_KEY: ${{ secrets.STELLAR_SPONSOR_SECRET_KEY }}
+      RT_TESTNET_USDC_FUNDER_SECRET: ${{ secrets.RT_TESTNET_USDC_FUNDER_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/renttrust_deposits?schema=public
+        run: pnpm db:generate
+      - name: Run Testnet scenarios
+        run: pnpm test:testnet

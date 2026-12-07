@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { assertDepositTransition, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { TrustlessWorkClient } from "../../lib/trustless-work.ts";
 import type { TransitionDepositInput } from "../../server/deposits/transitions.ts";
 import { TestnetMockRailProvider } from "../../server/payments/rail-provider.ts";
-import { wrapFeeBumpTransaction } from "../../server/stellar/sponsor.ts";
 import { deriveDeterministicStellarKeypair } from "../../server/stellar/strkey.ts";
-import { DeterministicTestnetWalletProvider, ensureUserEmbeddedWallet } from "../../server/wallet/embedded-wallet.ts";
+import { DeterministicTestnetWalletProvider, ensureUserEmbeddedWallet, signUserTransactionXdr } from "../../server/wallet/embedded-wallet.ts";
+import { createEscrowTestDeps } from "./escrow-test-deps.ts";
 
 type Row = Record<string, unknown> & { id: string };
 const id = (p: string) => `${p}_${randomUUID().slice(0, 8)}`;
@@ -115,10 +114,10 @@ export function createInMemoryE2EStore() {
         evidence.set(row.id, row);
         return row;
       },
-      findMany: async ({ where }: { where: { id: { in: string[] }; depositRequestId: string } }) =>
-        [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id)).map((e) => ({ id: e.id })),
-      updateMany: async ({ where, data }: { where: { id: { in: string[] }; depositRequestId: string }; data: Record<string, unknown> }) => {
-        const matched = [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id));
+      findMany: async ({ where }: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt?: { not: null } } }) =>
+        [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id) && (!where.verifiedAt || e.verifiedAt != null)).map((e) => ({ id: e.id })),
+      updateMany: async ({ where, data }: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt?: { not: null } }; data: Record<string, unknown> }) => {
+        const matched = [...evidence.values()].filter((e) => e.depositRequestId === where.depositRequestId && where.id.in.includes(e.id) && (!where.verifiedAt || e.verifiedAt != null));
         matched.forEach((e) => Object.assign(e, data));
         return { count: matched.length };
       },
@@ -139,6 +138,10 @@ export function createInMemoryE2EStore() {
 
 export function createE2EDeps(store = createInMemoryE2EStore()) {
   const walletProvider = new DeterministicTestnetWalletProvider("e2e-testnet-wallet-secret");
+  // Trustless Work stand-in that checks request bodies and verifies each envelope's signer.
+  const tw = createEscrowTestDeps({ platformFeePercent: 1 });
+  // Account/trustline onboarding hits Horizon; the e2e flow stubs it out.
+  const walletDeps = { userStore: store.user as never, provider: walletProvider, onboard: async () => ({ ready: true as const, sponsored: false }) };
   const transitionStatus = async ({ depositRequestId, toStatus, actorId, actorRole, eventType = "DEPOSIT_STATUS_CHANGED", metadata }: TransitionDepositInput) =>
     store.$transaction(async (tx) => {
       const existing = (await tx.depositRequest.findUnique({ where: { id: depositRequestId } })) as Row | null;
@@ -156,13 +159,13 @@ export function createE2EDeps(store = createInMemoryE2EStore()) {
   return {
     store,
     deriveKeypair: (userId: string) => deriveDeterministicStellarKeypair(userId, "e2e-testnet-wallet-secret"),
+    tw,
     deps: {
+      ...tw.deps,
       db: store,
-      trustlessWork: new TrustlessWorkClient({ apiKey: "" }),
       paymentRail: new TestnetMockRailProvider(),
-      ensureWallet: (userId: string, email: string) => ensureUserEmbeddedWallet(userId, email, { userStore: store.user, provider: walletProvider }),
-      signXdr: (userId: string, xdr: string) => walletProvider.signXdr({ userId, xdr }),
-      wrapFeeBump: wrapFeeBumpTransaction,
+      ensureWallet: (userId: string, email: string) => ensureUserEmbeddedWallet(userId, email, { ...walletDeps, onboarding: "required" }),
+      signXdr: (userId: string, xdr: string) => signUserTransactionXdr(userId, xdr, walletDeps),
       transitionStatus,
     },
   };

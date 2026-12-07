@@ -2,59 +2,68 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
 import { EscrowServiceError, deployDepositEscrow, fundDepositEscrow, type EscrowDeps } from "../server/deposits/escrow.ts";
+import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
 function createHarness(status: DepositStatus = "DRAFT", withEscrow = false) {
   const auditEvents: Array<Record<string, unknown>> = [];
+  const tw = createEscrowTestDeps();
   const deposit = {
     id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250.000000", currency: "USDC", status,
-    host: { id: "host_1", email: "host@example.com", stellarPublicKey: "GHOST_KEY" },
+    host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
     property: { name: "Villa Azul" },
-    escrowRecord: withEscrow ? { id: "esc_1", depositRequestId: "dep_1", contractId: "C_ESCROW_1", engagementId: "rt_dep_1", deployTxHash: "tx_deploy", fundTxHash: null } : null,
+    escrowRecord: withEscrow ? { id: "esc_1", depositRequestId: "dep_1", contractId: "CESCROWTEST", engagementId: "rt_dep_1", deployTxHash: "tx_deploy", fundTxHash: null } : null,
   };
-  let deployedRoles: Record<string, string> | null = null;
-  const signedBy: string[] = [];
+  let upserted: Record<string, unknown> | null = null;
   const deps: EscrowDeps = {
+    ...tw.deps,
+    platformAddress: tw.platformAddress,
     db: {
       depositRequest: { findUnique: async () => deposit },
       escrowRecord: {
-        upsert: async ({ create }) => ({ id: "esc_1", ...create }) as never,
+        upsert: async ({ create }) => { upserted = create; return { id: "esc_1", ...create } as never; },
         update: async ({ data }) => ({ ...deposit.escrowRecord!, ...data }),
       },
     },
-    trustlessWork: {
-      platformFeeBps: 100, disputeResolverAddress: "GMEDIATOR_KEY", platformAddress: "GPLATFORM_KEY",
-      deployEscrow: async (input) => { deployedRoles = { ...input.roles }; return { mode: "simulated", contractId: "C_ESCROW_1", unsignedTransaction: "dW5zaWduZWQ=", txHash: "tx_deploy" }; },
-      fundEscrow: async () => ({ mode: "simulated", contractId: "C_ESCROW_1", unsignedTransaction: "ZnVuZA==", txHash: "tx_fund" }),
-    },
-    ensureWallet: async (userId) => (userId === "guest_1" ? "GGUEST_KEY" : "GHOST_KEY"),
-    signXdr: async (userId, xdr) => { signedBy.push(userId); return { signedXdr: `${xdr}_signed`, publicKey: userId === "guest_1" ? "GGUEST_KEY" : "GHOST_KEY" }; },
-    wrapFeeBump: async ({ innerXdr }) => ({ feeBumpXdr: innerXdr, txHash: "tx_feebump", sponsorPublicKey: "GSPONSOR", maxFeeStroops: 100_000, mode: "simulated" }),
     transitionStatus: async (input) => { auditEvents.push(input as unknown as Record<string, unknown>); deposit.status = input.toStatus; return { ...deposit }; },
   };
-  return { deps, auditEvents, getDeployedRoles: () => deployedRoles, signedBy };
+  return { deps, auditEvents, tw, getUpserted: () => upserted };
 }
 
-test("deployDepositEscrow maps roles, signs XDR, upserts EscrowRecord, and transitions DRAFT -> PENDING_FUND", async () => {
-  const { deps, auditEvents, getDeployedRoles, signedBy } = createHarness("DRAFT", false);
+test("deployDepositEscrow gives release and dispute roles to platform keys, never to the host", async () => {
+  const { deps, auditEvents, tw, getUpserted } = createHarness("DRAFT", false);
   const res = await deployDepositEscrow({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deps);
 
-  assert.equal(res.escrow.contractId, "C_ESCROW_1");
-  assert.deepEqual(getDeployedRoles(), {
-    approver: "GHOST_KEY", serviceProvider: "GGUEST_KEY", releaseSigner: "GHOST_KEY",
-    disputeResolver: "GMEDIATOR_KEY", platformAddress: "GPLATFORM_KEY", receiver: "GGUEST_KEY",
+  const deploy = tw.calls.find((c) => c.path === "/deployer/single-release")!;
+  const host = tw.userKey("host_1").publicKey();
+  const guest = tw.userKey("guest_1").publicKey();
+  assert.deepEqual(deploy.body.roles, {
+    approver: host, serviceProvider: guest, receiver: guest,
+    releaseSigner: tw.platform.releaseSigner.publicKey(), disputeResolver: tw.platform.disputeResolver.publicKey(),
+    platformAddress: tw.platformAddress(),
   });
-  assert.deepEqual(signedBy, ["host_1"]);
+  assert.equal(deploy.body.signer, host);
+  assert.equal(deploy.body.amount, 250);
+  assert.equal(deploy.body.platformFee, 1);
+  assert.notEqual((deploy.body.roles as Record<string, string>).releaseSigner, host);
+  assert.notEqual((deploy.body.roles as Record<string, string>).disputeResolver, host);
+
+  assert.equal(res.escrow.contractId, "CESCROWTEST");
+  assert.deepEqual(tw.sent.map((t) => [t.operation, t.source]), [["deployEscrow", host]]);
+  assert.match(String(res.escrow.deployTxHash), /^[a-f0-9]{64}$/);
+  assert.equal(getUpserted()!.platformFeeBps, 100);
   assert.equal(auditEvents[0].toStatus, "PENDING_FUND");
   assert.equal(auditEvents[0].eventType, "ESCROW_DEPLOYED");
 });
 
-test("fundDepositEscrow signs with guest wallet, records fundTxHash, and transitions PENDING_FUND -> FUNDED", async () => {
-  const { deps, auditEvents, signedBy } = createHarness("PENDING_FUND", true);
+test("fundDepositEscrow sends the amount, signs with the guest wallet and records the real tx hash", async () => {
+  const { deps, auditEvents, tw } = createHarness("PENDING_FUND", true);
   const res = await fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, deps);
 
-  assert.equal(res.escrow.fundTxHash, "tx_fund");
-  assert.deepEqual(signedBy, ["guest_1"]);
+  const fund = tw.calls.find((c) => c.path === "/escrow/single-release/fund-escrow")!;
+  assert.deepEqual(fund.body, { contractId: "CESCROWTEST", signer: tw.userKey("guest_1").publicKey(), amount: 250 });
+  assert.deepEqual(tw.sent.map((t) => [t.operation, t.source]), [["fundEscrow", tw.userKey("guest_1").publicKey()]]);
+  assert.match(String(res.escrow.fundTxHash), /^[a-f0-9]{64}$/);
   assert.equal(auditEvents[0].toStatus, "FUNDED");
   assert.equal(auditEvents[0].eventType, "ESCROW_FUNDED");
 });

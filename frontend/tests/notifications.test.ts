@@ -11,9 +11,12 @@ const TEMPLATES: NotificationTemplate[] = [
   "CLAIM_PROPOSED",
   "DISPUTE_RESOLVED",
   "DEPOSIT_RELEASED",
+  "CLAIM_ACCEPTED_BY_GUEST",
+  "CLAIM_DISPUTED_BY_GUEST",
+  "CLAIM_ESCALATED",
 ];
 
-test("renderNotificationEmail renders all 7 templates in es and en with branding and action link", () => {
+test("renderNotificationEmail renders every template in es and en with branding and action link", () => {
   const prevUrl = process.env.NEXT_PUBLIC_APP_URL;
   process.env.NEXT_PUBLIC_APP_URL = "https://app.renttrust.test/";
   try {
@@ -28,6 +31,8 @@ test("renderNotificationEmail renders all 7 templates in es and en with branding
         assert.ok(rendered.html.includes("RentTrust"));
         assert.ok(rendered.html.includes("https://app.renttrust.test/"));
         assert.ok(rendered.text.includes("https://app.renttrust.test/"));
+        // OTP goes to /login and the host-only checkout reminder to /dashboard; the rest point at the deposit page.
+        if (template !== "OTP_VERIFICATION" && template !== "CHECKOUT_REVIEW_REMINDER") assert.ok(rendered.text.includes("https://app.renttrust.test/d/casa-sol"), `${template} links to the guest deposit page`);
       }
     }
   } finally {
@@ -93,4 +98,10 @@ test("deposit emails link to the shareable /d/ guest page", async () => {
   }
   const noSlug = renderNotificationEmail({ template: "DEPOSIT_FUNDED", data: {} });
   assert.match(noSlug.html, /\/dashboard"/);
+});
+
+test("renderNotificationEmail includes the fiscal receipt when provided", () => {
+  const rendered = renderNotificationEmail({ template: "DEPOSIT_RELEASED", locale: "es", data: { amount: "246.75", currency: "USDC", depositSlug: "casa-sol", receipt: "Neto recibido por el huésped: 246.75 USDC" } });
+  assert.ok(rendered.text.includes("Neto recibido por el huésped: 246.75 USDC"));
+  assert.ok(rendered.html.includes("<pre"));
 });

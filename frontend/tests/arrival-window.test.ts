@@ -42,3 +42,21 @@ test("recordArrivalCheckIn transitions FUNDED to CHECKED_IN and sets arrivalEvid
   assert.equal(res.deposit.arrivalEvidenceEndsAt?.toISOString(), "2026-12-04T16:10:00.000Z");
   assert.equal(audits.length, 1);
 });
+
+test("recordArrivalCheckIn notifies the guest once, with the property name from the read", async () => {
+  const now = new Date("2026-12-04T14:10:00Z");
+  const sent: Array<{ to: string; template: string; data?: Record<string, unknown> }> = [];
+  let status: "FUNDED" | "CHECKED_IN" = "FUNDED";
+  const db: ArrivalDb = {
+    depositRequest: {
+      findUnique: async () => ({ id: "dep_1", publicSlug: "casa-sol", guestEmail: "guest@test.com", hostId: "h1", guestId: "g1", status, checkInAt: now, checkedInAt: null, arrivalEvidenceEndsAt: null, property: { arrivalEvidenceWindowHours: 2, name: "Casa Sol" } }),
+      // Like Prisma, update does not return the property relation.
+      update: async ({ data }) => { status = "CHECKED_IN"; return { id: "dep_1", publicSlug: "casa-sol", guestEmail: "guest@test.com", hostId: "h1", guestId: "g1", status: "CHECKED_IN", checkInAt: now, checkedInAt: data.checkedInAt as Date, arrivalEvidenceEndsAt: data.arrivalEvidenceEndsAt as Date }; },
+    },
+    auditEvent: { create: async ({ data }) => data },
+  };
+  const notify = (async (input: { to: string; template: string; data?: Record<string, unknown> }) => { sent.push(input); return { sent: true }; }) as never;
+  await recordArrivalCheckIn({ depositRequestId: "dep_1", actorId: "g1", actorRole: "GUEST" }, { db, now: () => now, notify });
+  await recordArrivalCheckIn({ depositRequestId: "dep_1", actorId: "g1", actorRole: "GUEST" }, { db, now: () => now, notify });
+  assert.deepEqual(sent.map((s) => [s.to, s.template, s.data?.propertyName, s.data?.depositSlug]), [["guest@test.com", "ARRIVAL_WINDOW_OPEN", "Casa Sol", "casa-sol"]]);
+});

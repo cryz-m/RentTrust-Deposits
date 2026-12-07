@@ -2,16 +2,12 @@
 
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
+import { uploadEvidenceFile } from "@/lib/evidence-upload";
 
 export interface ClaimResponseCardProps {
   depositId: string; depositAmount: number; currency: string; hostEvidenceCount: number;
   claim: { id: string; claimedAmount: number; reason: string; createdAt: string };
   onResolved: (nextStatus: "RESOLVED_SPLIT" | "DISPUTE_OPEN") => void;
-}
-
-async function sha256Hex(file: File): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function GuestClaimResponseCard({ depositId, depositAmount, currency, claim, hostEvidenceCount, onResolved }: ClaimResponseCardProps) {
@@ -30,15 +26,9 @@ export function GuestClaimResponseCard({ depositId, depositAmount, currency, cla
     if (!file) return;
     setUploading(true); setError(null);
     try {
-      const sha256Hash = await sha256Hex(file);
-      const res = await fetch("/api/evidence/upload-url", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ depositRequestId: depositId, claimDisputeId: claim.id, stage: "DISPUTE_RESPONSE", mimeType: file.type, sizeBytes: file.size, sha256Hash, originalFilename: file.name }),
-      });
-      const data = (await res.json()) as { evidenceId?: string; uploadUrl?: string; error?: string };
-      if (!res.ok || !data.evidenceId) return setError(data.error ?? "No pudimos adjuntar la foto.");
-      if (data.uploadUrl) await fetch(data.uploadUrl, { method: "PUT", headers: { "Content-Type": file.type }, body: file }).catch(() => null);
-      setEvidenceIds((prev) => [...prev, data.evidenceId!]);
+      const uploaded = await uploadEvidenceFile(file, { depositRequestId: depositId, claimDisputeId: claim.id, stage: "DISPUTE_RESPONSE" });
+      if (!uploaded.ok) return setError(uploaded.error);
+      setEvidenceIds((prev) => [...prev, uploaded.evidenceId]);
     } catch { setError("Error de conexión al subir la foto."); } finally { setUploading(false); e.target.value = ""; }
   }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ChangeEvent } from "react";
+import { uploadEvidenceFile } from "@/lib/evidence-upload";
 
 export interface ArrivalEvidenceItem { id: string; originalFilename: string | null; notes: string | null; createdAt?: string }
 
@@ -12,11 +13,6 @@ interface ArrivalEvidenceCardProps {
 function formatCountdown(ms: number): string {
   const s = Math.max(0, Math.floor(ms / 1000));
   return [Math.floor(s / 3600), Math.floor((s % 3600) / 60), s % 60].map((v) => String(v).padStart(2, "0")).join(":");
-}
-
-async function sha256Hex(file: File): Promise<string> {
-  const buf = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
-  return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function ArrivalEvidenceCard({ depositId, status, checkInAt, checkedInAt, arrivalEvidenceEndsAt, windowHours = 2, initialItems = [] }: ArrivalEvidenceCardProps) {
@@ -52,15 +48,9 @@ export function ArrivalEvidenceCard({ depositId, status, checkInAt, checkedInAt,
           if (data.deposit?.arrivalEvidenceEndsAt) setEndsAtOverride(data.deposit.arrivalEvidenceEndsAt);
         }
       }
-      const sha256Hash = await sha256Hex(file);
-      const res = await fetch("/api/evidence/upload-url", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ depositRequestId: depositId, stage: "ARRIVAL_2H", mimeType: file.type, sizeBytes: file.size, sha256Hash, originalFilename: file.name, notes: note.trim() || undefined }),
-      });
-      const data = (await res.json()) as { evidenceId?: string; uploadUrl?: string; error?: string };
-      if (!res.ok || !data.evidenceId) return setError(data.error ?? "No pudimos registrar la foto.");
-      if (data.uploadUrl) await fetch(data.uploadUrl, { method: "PUT", headers: { "Content-Type": file.type }, body: file }).catch(() => null);
-      setItems((prev) => [...prev, { id: data.evidenceId!, originalFilename: file.name, notes: note.trim() || null }]);
+      const uploaded = await uploadEvidenceFile(file, { depositRequestId: depositId, stage: "ARRIVAL_2H", notes: note.trim() || undefined });
+      if (!uploaded.ok) return setError(uploaded.error);
+      setItems((prev) => [...prev, { id: uploaded.evidenceId, originalFilename: file.name, notes: note.trim() || null }]);
       setNote("");
     } catch { setError("Error de conexión al subir la foto."); } finally { setUploading(false); e.target.value = ""; }
   }

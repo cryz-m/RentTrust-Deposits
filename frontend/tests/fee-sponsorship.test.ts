@@ -1,107 +1,137 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deriveDeterministicStellarKeypair } from "../server/stellar/strkey.ts";
-import {
-  checkSponsorXlmBalance,
-  isSponsorConfigured,
-  sponsorAccountAndUsdcTrustline,
-  wrapFeeBumpTransaction,
-} from "../server/stellar/sponsor.ts";
+import { Account, FeeBumpTransaction, Keypair, Networks, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { StellarConfigurationError, checkSponsorXlmBalance, sponsorAccountAndUsdcTrustline, wrapFeeBumpTransaction } from "../server/stellar/sponsor.ts";
 
-const VALID_SPONSOR = deriveDeterministicStellarKeypair("sponsor-test", "unit-test-secret");
-const USER_WALLET = deriveDeterministicStellarKeypair("user-0xlm", "unit-test-secret");
+const hex = (h: Uint8Array) => Buffer.from(h).toString("hex");
+/** Raw 64-byte Ed25519 signature from a DecoratedSignature (hint + length-prefixed bytes). */
+const sig = (s: { toXDR(): Uint8Array }) => Buffer.from(s.toXDR()).subarray(-64);
+const SPONSOR = Keypair.random();
+const USER = Keypair.random();
+const USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 
-const restoreSponsorEnv = (prev: string | undefined) => {
-  if (prev === undefined) delete process.env.STELLAR_SPONSOR_SECRET_KEY;
-  else process.env.STELLAR_SPONSOR_SECRET_KEY = prev;
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => Promise<T>): Promise<T> {
+  const env = process.env as Record<string, string | undefined>;
+  const prev = Object.fromEntries(Object.keys(vars).map((k) => [k, env[k]]));
+  Object.assign(env, vars);
+  for (const [k, v] of Object.entries(vars)) if (v === undefined) delete env[k];
+  return fn().finally(() => {
+    for (const [k, v] of Object.entries(prev)) if (v === undefined) delete env[k]; else env[k] = v;
+  });
+}
+
+const signedInner = () => {
+  const tx = new TransactionBuilder(new Account(USER.publicKey(), "10"), { fee: "100", networkPassphrase: Networks.TESTNET })
+    .addOperation(Operation.manageData({ name: "tw:approve", value: "dep_1" }))
+    .setTimeout(300)
+    .build();
+  tx.sign(USER);
+  return tx;
 };
 
-test("isSponsorConfigured rejects placeholders and accepts valid S StrKey", () => {
-  const prev = process.env.STELLAR_SPONSOR_SECRET_KEY;
-  delete process.env.STELLAR_SPONSOR_SECRET_KEY;
-  assert.equal(isSponsorConfigured(), false);
-  process.env.STELLAR_SPONSOR_SECRET_KEY = "replace-with-stellar-sponsor-secret";
-  assert.equal(isSponsorConfigured(), false);
-  process.env.STELLAR_SPONSOR_SECRET_KEY = "SINVALIDKEY";
-  assert.equal(isSponsorConfigured(), false);
-  process.env.STELLAR_SPONSOR_SECRET_KEY = VALID_SPONSOR.secretSeed;
-  assert.equal(isSponsorConfigured(), true);
-  restoreSponsorEnv(prev);
-});
-
-test("wrapFeeBumpTransaction runs in simulated mode and submits to Horizon when configured", async () => {
-  const prev = process.env.STELLAR_SPONSOR_SECRET_KEY;
-  process.env.STELLAR_SPONSOR_SECRET_KEY = "replace-with-sponsor";
-  const innerXdr = Buffer.from("sample-inner-tx").toString("base64");
-
-  const sim = await wrapFeeBumpTransaction({ innerXdr, maxFeeStroops: 50_000 });
-  assert.equal(sim.mode, "simulated");
-  assert.equal(sim.sponsorPublicKey, null);
-  assert.equal(sim.maxFeeStroops, 50_000);
-  assert.ok(sim.feeBumpXdr.length > innerXdr.length);
-
-  process.env.STELLAR_SPONSOR_SECRET_KEY = VALID_SPONSOR.secretSeed;
-  let calledUrl = "";
-  const live = await wrapFeeBumpTransaction({
-    innerXdr,
-    fetchFn: async (url) => {
-      calledUrl = String(url);
-      return new Response(JSON.stringify({ hash: "horizon_tx_hash_123" }), { status: 200 });
-    },
+test("wrapFeeBumpTransaction builds a real FeeBumpTransaction paid and signed by the sponsor", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const inner = signedInner();
+    const res = await wrapFeeBumpTransaction({ innerXdr: inner.toXDR(), maxFeeStroops: 50_000 });
+    assert.equal(res.mode, "sponsored");
+    const bump = TransactionBuilder.fromXDR(res.feeBumpXdr, Networks.TESTNET);
+    assert.ok(bump instanceof FeeBumpTransaction);
+    assert.equal(bump.feeSource, SPONSOR.publicKey());
+    assert.equal(res.txHash, hex(bump.hash()));
+    assert.ok(SPONSOR.verify(Buffer.from(bump.hash()), sig(bump.signatures[0])));
+    assert.ok(USER.verify(Buffer.from(bump.innerTransaction.hash()), sig(bump.innerTransaction.signatures[0])));
   });
-  assert.equal(live.mode, "horizon");
-  assert.equal(live.txHash, "horizon_tx_hash_123");
-  assert.equal(live.sponsorPublicKey, VALID_SPONSOR.publicKey);
-  assert.match(calledUrl, /\/transactions$/);
-  restoreSponsorEnv(prev);
 });
 
-test("checkSponsorXlmBalance detects low balance and logs structured warning", async () => {
-  const prev = process.env.STELLAR_SPONSOR_SECRET_KEY;
-  process.env.STELLAR_SPONSOR_SECRET_KEY = VALID_SPONSOR.secretSeed;
-  const warnings: string[] = [];
-  const origWarn = console.warn;
-  console.warn = (msg: unknown) => warnings.push(String(msg));
-
-  try {
-    const low = await checkSponsorXlmBalance({
-      thresholdXlm: 20,
-      fetchFn: async () => new Response(JSON.stringify({ balances: [{ asset_type: "native", balance: "12.5000000" }] }), { status: 200 }),
-    });
-    assert.deepEqual({ isLow: low.isLow, balanceXlm: low.balanceXlm }, { isLow: true, balanceXlm: 12.5 });
-    assert.equal(warnings.length, 1);
-    assert.match(warnings[0], /stellar_sponsor_low_balance/);
-
-    const ok = await checkSponsorXlmBalance({
-      thresholdXlm: 20,
-      fetchFn: async () => new Response(JSON.stringify({ balances: [{ asset_type: "native", balance: "45.0000000" }] }), { status: 200 }),
-    });
-    assert.equal(ok.isLow, false);
-    assert.equal(warnings.length, 1);
-  } finally {
-    console.warn = origWarn;
-    restoreSponsorEnv(prev);
-  }
-});
-
-test("sponsorAccountAndUsdcTrustline supports 0-XLM user onboarding", async () => {
-  const prev = process.env.STELLAR_SPONSOR_SECRET_KEY;
-  delete process.env.STELLAR_SPONSOR_SECRET_KEY;
-
-  const sim = await sponsorAccountAndUsdcTrustline({ targetPublicKey: USER_WALLET.publicKey });
-  assert.deepEqual(sim, { sponsored: true, publicKey: USER_WALLET.publicKey, mode: "simulated" });
-
-  process.env.STELLAR_SPONSOR_SECRET_KEY = VALID_SPONSOR.secretSeed;
-  const live = await sponsorAccountAndUsdcTrustline({
-    targetPublicKey: USER_WALLET.publicKey,
-    fetchFn: async (url, init) => {
-      if (!init?.method || init.method === "GET") {
-        assert.match(String(url), new RegExp(`/accounts/${USER_WALLET.publicKey}$`));
-        return new Response("Not Found", { status: 404 });
-      }
-      return new Response(JSON.stringify({ hash: "trustline_tx_456" }), { status: 200 });
-    },
+test("wrapFeeBumpTransaction rejects garbage and unsigned envelopes", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    await assert.rejects(() => wrapFeeBumpTransaction({ innerXdr: Buffer.from("not-a-tx").toString("base64") }));
+    const unsigned = new TransactionBuilder(new Account(USER.publicKey(), "1"), { fee: "100", networkPassphrase: Networks.TESTNET })
+      .addOperation(Operation.bumpSequence({ bumpTo: "2" })).setTimeout(30).build();
+    await assert.rejects(() => wrapFeeBumpTransaction({ innerXdr: unsigned.toXDR() }), /must be signed/);
   });
-  assert.deepEqual(live, { sponsored: true, publicKey: USER_WALLET.publicKey, txHash: "trustline_tx_456", mode: "testnet" });
-  restoreSponsorEnv(prev);
+});
+
+test("without a sponsor the inner envelope is returned unchanged in dev and refused in production", async () => {
+  const inner = signedInner();
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined }, async () => {
+    const res = await wrapFeeBumpTransaction({ innerXdr: inner.toXDR() });
+    assert.equal(res.mode, "unsponsored");
+    assert.equal(res.feeBumpXdr, inner.toXDR());
+    assert.equal(res.txHash, hex(inner.hash()));
+  });
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined, NODE_ENV: "production" }, async () => {
+    await assert.rejects(() => wrapFeeBumpTransaction({ innerXdr: inner.toXDR() }), StellarConfigurationError);
+  });
+});
+
+function horizon(state: { target: { sequence: string; balances: unknown[] } | null }, submitted: string[]) {
+  return (async (url: string | URL, init?: RequestInit) => {
+    const u = String(url);
+    if (u.endsWith(`/accounts/${USER.publicKey()}`)) return state.target ? Response.json(state.target) : new Response("{}", { status: 404 });
+    if (u.endsWith(`/accounts/${SPONSOR.publicKey()}`)) return Response.json({ sequence: "100", balances: [{ asset_type: "native", balance: "500" }] });
+    if (u.endsWith("/transactions")) {
+      const xdr = decodeURIComponent(String(init?.body).replace(/^tx=/, ""));
+      submitted.push(xdr);
+      return Response.json({ hash: hex(TransactionBuilder.fromXDR(xdr, Networks.TESTNET).hash()) });
+    }
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+}
+
+test("sponsorAccountAndUsdcTrustline submits begin-sponsoring / createAccount(0) / changeTrust / end, signed by both", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async (xdr) => { const tx = TransactionBuilder.fromXDR(xdr, Networks.TESTNET); tx.sign(USER); return tx.toXDR(); },
+      fetchFn: horizon({ target: null }, submitted),
+    });
+    assert.equal(res.sponsored, true);
+    assert.equal(submitted.length, 1);
+    const tx = TransactionBuilder.fromXDR(submitted[0], Networks.TESTNET) as Transaction;
+    assert.equal(tx.source, SPONSOR.publicKey());
+    assert.deepEqual(tx.operations.map((o) => o.type), ["beginSponsoringFutureReserves", "createAccount", "changeTrust", "endSponsoringFutureReserves"]);
+    const create = tx.operations[1] as Operation.CreateAccount;
+    assert.equal(Number(create.startingBalance), 0);
+    const trust = tx.operations[2] as Operation.ChangeTrust;
+    assert.equal(trust.source, USER.publicKey());
+    assert.equal("issuer" in trust.line ? trust.line.issuer : "", USDC_ISSUER);
+    assert.equal(res.txHash, hex(tx.hash()));
+    const verified = (kp: Keypair) => tx.signatures.some((s) => kp.verify(Buffer.from(tx.hash()), sig(s)));
+    assert.ok(verified(USER) && verified(SPONSOR));
+  });
+});
+
+test("sponsorAccountAndUsdcTrustline is a no-op when the USDC trustline already exists", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async () => { throw new Error("must not sign"); },
+      fetchFn: horizon({ target: { sequence: "5", balances: [{ asset_code: "USDC", asset_issuer: USDC_ISSUER, balance: "0" }] } }, submitted),
+    });
+    assert.deepEqual(res, { ready: true, sponsored: false });
+    assert.equal(submitted.length, 0);
+  });
+});
+
+test("checkSponsorXlmBalance detects low balance and logs a structured warning", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const warn = console.warn;
+    const logs: string[] = [];
+    console.warn = (m: string) => logs.push(m);
+    try {
+      const fetchFn = (async () => Response.json({ sequence: "1", balances: [{ asset_type: "native", balance: "12.5" }] })) as typeof fetch;
+      const low = await checkSponsorXlmBalance({ thresholdXlm: 20, fetchFn });
+      assert.equal(low.isLow, true);
+      assert.equal(low.publicKey, SPONSOR.publicKey());
+      assert.ok(logs.some((l) => l.includes("stellar_sponsor_low_balance")));
+    } finally {
+      console.warn = warn;
+    }
+  });
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined }, async () => {
+    assert.equal((await checkSponsorXlmBalance()).configured, false);
+  });
 });

@@ -1,0 +1,110 @@
+import { Account, Asset, FeeBumpTransaction, Keypair, Networks, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+
+export type FetchLike = typeof fetch;
+
+const DEFAULT_HORIZON_URL = "https://horizon-testnet.stellar.org";
+const DEFAULT_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
+
+export const getHorizonUrl = () => (process.env.STELLAR_HORIZON_URL?.trim() || DEFAULT_HORIZON_URL).replace(/\/+$/, "");
+
+export function getNetworkPassphrase(): string {
+  const explicit = process.env.STELLAR_NETWORK_PASSPHRASE?.trim();
+  if (explicit) return explicit;
+  return process.env.NEXT_PUBLIC_STELLAR_NETWORK === "MAINNET" ? Networks.PUBLIC : Networks.TESTNET;
+}
+
+export function getUsdcAsset(): Asset {
+  const code = process.env.STELLAR_USDC_ASSET_CODE?.trim() || "USDC";
+  const issuer = process.env.STELLAR_USDC_ASSET_ISSUER?.trim() || process.env.STELLAR_USDC_ISSUER?.trim() || DEFAULT_USDC_ISSUER;
+  return new Asset(code, issuer);
+}
+
+/** Parses a base64 envelope; throws if it is not a valid Stellar transaction for this network. */
+export function parseTransactionXdr(xdr: string): Transaction | FeeBumpTransaction {
+  const trimmed = xdr.trim();
+  if (!trimmed) throw new Error("Transaction XDR must be a non-empty base64 string.");
+  return TransactionBuilder.fromXDR(trimmed, getNetworkPassphrase());
+}
+
+export function signTransactionXdr(xdr: string, keypair: Keypair): string {
+  const tx = parseTransactionXdr(xdr);
+  tx.sign(keypair);
+  return tx.toXDR();
+}
+
+/** Adds an externally produced Ed25519 signature (e.g. Privy raw_sign) over `tx.hash()`. */
+export function addSignatureToXdr(xdr: string, publicKey: string, signature: Buffer): string {
+  const tx = parseTransactionXdr(xdr);
+  const keypair = Keypair.fromPublicKey(publicKey);
+  if (!keypair.verify(Buffer.from(tx.hash()), signature)) throw new Error("Signature does not match the transaction hash for this public key.");
+  tx.addSignature(publicKey, signature.toString("base64"));
+  return tx.toXDR();
+}
+
+export function transactionHashHex(xdr: string): string {
+  return Buffer.from(parseTransactionXdr(xdr).hash()).toString("hex");
+}
+
+/** Wraps a signed inner transaction in a FeeBumpTransaction paid and signed by `sponsor`. */
+export function buildFeeBumpXdr(innerSignedXdr: string, sponsor: Keypair, maxFeeStroops: number): string {
+  const inner = parseTransactionXdr(innerSignedXdr);
+  if (inner instanceof FeeBumpTransaction) throw new Error("Inner transaction is already a fee-bump transaction.");
+  if (inner.signatures.length === 0) throw new Error("Inner transaction must be signed before fee-bumping.");
+  const operationCount = Math.max(inner.operations.length, 1);
+  // baseFee is per operation (+1 for the fee-bump itself). The SDK adds any Soroban resource fee
+  // and throws if baseFee is below the inner transaction's base fee.
+  const baseFee = Math.max(Math.floor(maxFeeStroops / (operationCount + 1)), 100);
+  const feeBump = TransactionBuilder.buildFeeBumpTransaction(sponsor, String(baseFee), inner, getNetworkPassphrase());
+  feeBump.sign(sponsor);
+  return feeBump.toXDR();
+}
+
+/**
+ * Unsigned transaction where `sponsor` pays the reserves for the target account (created with 0 XLM
+ * when missing) and its USDC trustline. Must be signed by both the sponsor and the target.
+ */
+export function buildSponsoredOnboardingXdr(input: {
+  sponsorPublicKey: string;
+  sponsorSequence: string;
+  targetPublicKey: string;
+  createAccount: boolean;
+  asset?: Asset;
+  baseFeeStroops?: number;
+}): string {
+  const builder = new TransactionBuilder(new Account(input.sponsorPublicKey, input.sponsorSequence), {
+    fee: String(input.baseFeeStroops ?? 1_000),
+    networkPassphrase: getNetworkPassphrase(),
+  })
+    .addOperation(Operation.beginSponsoringFutureReserves({ sponsoredId: input.targetPublicKey }));
+  if (input.createAccount) builder.addOperation(Operation.createAccount({ destination: input.targetPublicKey, startingBalance: "0" }));
+  return builder
+    .addOperation(Operation.changeTrust({ asset: input.asset ?? getUsdcAsset(), source: input.targetPublicKey }))
+    .addOperation(Operation.endSponsoringFutureReserves({ source: input.targetPublicKey }))
+    .setTimeout(300)
+    .build()
+    .toXDR();
+}
+
+export type HorizonAccount = { sequence: string; balances: Array<{ asset_type?: string; asset_code?: string; asset_issuer?: string; balance?: string }> };
+
+export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike = fetch): Promise<HorizonAccount | null> {
+  const res = await fetchFn(`${getHorizonUrl()}/accounts/${publicKey}`);
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Horizon account lookup failed (${res.status}).`);
+  return (await res.json()) as HorizonAccount;
+}
+
+export async function submitToHorizon(signedXdr: string, fetchFn: FetchLike = fetch): Promise<{ hash: string }> {
+  const res = await fetchFn(`${getHorizonUrl()}/transactions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: `tx=${encodeURIComponent(signedXdr)}`,
+  });
+  const data = (await res.json().catch(() => ({}))) as { hash?: string; extras?: { result_codes?: unknown } };
+  if (!res.ok || !data.hash) {
+    throw new Error(`Horizon rejected the transaction (${res.status}): ${JSON.stringify(data.extras?.result_codes ?? {})}`);
+  }
+  return { hash: data.hash };
+}
+
+export { Keypair };

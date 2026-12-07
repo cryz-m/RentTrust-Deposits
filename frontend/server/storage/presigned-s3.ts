@@ -68,7 +68,14 @@ export function buildEvidenceStorageKey(p: { depositRequestId: string; stage: Ev
   return `deposits/${safeId}/evidence/${p.stage.toLowerCase()}/${randomUUID()}-${p.sha256Hash.slice(0, 12)}.${MIME_EXT[p.mimeType]}`;
 }
 
-export function createPresignedStorageUrl(p: { method: "PUT" | "GET"; key: string; expiresInSeconds?: number; now?: Date; config?: StorageConfig }): string {
+export function createPresignedStorageUrl(p: {
+  method: "PUT" | "GET";
+  key: string;
+  expiresInSeconds?: number;
+  now?: Date;
+  config?: StorageConfig;
+  signedHeaders?: Record<string, string>;
+}): string {
   const cfg = p.config ?? getStorageConfig();
   const expires = Math.min(Math.max(p.expiresInSeconds ?? 300, 1), 604_800);
   const amzDate = (p.now ?? new Date()).toISOString().replace(/[:-]|\.\d{3}/g, "");
@@ -77,17 +84,22 @@ export function createPresignedStorageUrl(p: { method: "PUT" | "GET"; key: strin
   const url = new URL(cfg.endpoint);
   const basePath = url.pathname.replace(/\/+$/, "");
   const uri = `${basePath}/${rfc3986(cfg.bucket)}/${p.key.split("/").filter(Boolean).map(rfc3986).join("/")}`;
+  const headers = Object.entries({ ...p.signedHeaders, host: url.host })
+    .map(([k, v]) => [k.toLowerCase(), v.trim()] as const)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const signedHeaderNames = headers.map(([k]) => k).join(";");
   const query = [
     ["X-Amz-Algorithm", "AWS4-HMAC-SHA256"],
     ["X-Amz-Credential", `${cfg.accessKeyId}/${scope}`],
     ["X-Amz-Date", amzDate],
     ["X-Amz-Expires", String(expires)],
-    ["X-Amz-SignedHeaders", "host"],
+    ["X-Amz-SignedHeaders", signedHeaderNames],
   ]
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${rfc3986(k)}=${rfc3986(v)}`)
     .join("&");
-  const canonicalReq = `${p.method}\n${uri}\n${query}\nhost:${url.host}\n\nhost\nUNSIGNED-PAYLOAD`;
+  const canonicalHeaders = headers.map(([k, v]) => `${k}:${v}\n`).join("");
+  const canonicalReq = `${p.method}\n${uri}\n${query}\n${canonicalHeaders}\n${signedHeaderNames}\nUNSIGNED-PAYLOAD`;
   const reqHash = createHash("sha256").update(canonicalReq).digest("hex");
   const stringToSign = `AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${reqHash}`;
   const kSigning = hmac(hmac(hmac(hmac(`AWS4${cfg.secretAccessKey}`, dateStamp), cfg.region), "s3"), "aws4_request");
@@ -95,13 +107,51 @@ export function createPresignedStorageUrl(p: { method: "PUT" | "GET"; key: strin
   return `${url.origin}${uri}?${query}&X-Amz-Signature=${sig}`;
 }
 
+/**
+ * Presigned PUT that binds the declared size and SHA-256 into the signature.
+ * The storage provider rejects any upload whose length or checksum differs,
+ * so the object can only ever hold the bytes the client hashed.
+ */
+export function createPresignedEvidenceUpload(p: {
+  key: string;
+  sizeBytes: number;
+  sha256Hash: string;
+  expiresInSeconds?: number;
+  now?: Date;
+  config?: StorageConfig;
+}): { url: string; headers: Record<string, string> } {
+  const headers = {
+    "content-length": String(p.sizeBytes),
+    "x-amz-checksum-sha256": Buffer.from(p.sha256Hash, "hex").toString("base64"),
+  };
+  const url = createPresignedStorageUrl({ method: "PUT", key: p.key, expiresInSeconds: p.expiresInSeconds, now: p.now, config: p.config, signedHeaders: headers });
+  return { url, headers };
+}
+
+export type EvidenceVerification =
+  | { ok: true; actualSha256: string; actualSize: number }
+  | { ok: false; reason: "OBJECT_NOT_FOUND" | "SIZE_MISMATCH" | "HASH_MISMATCH"; actualSha256?: string; actualSize?: number };
+
+/** Downloads the stored object and recomputes its size and SHA-256 server-side. */
+export async function verifyStoredEvidence(
+  record: { storageKey: string; sizeBytes: number; sha256Hash: string },
+  deps: { fetchFn?: typeof fetch; config?: StorageConfig } = {},
+): Promise<EvidenceVerification> {
+  const readUrl = createPresignedStorageUrl({ method: "GET", key: record.storageKey, expiresInSeconds: 60, config: deps.config });
+  const res = await (deps.fetchFn ?? fetch)(readUrl);
+  if (!res.ok) return { ok: false, reason: "OBJECT_NOT_FOUND" };
+  const bytes = Buffer.from(await res.arrayBuffer());
+  const actualSha256 = createHash("sha256").update(bytes).digest("hex");
+  const actualSize = bytes.length;
+  if (actualSize !== record.sizeBytes) return { ok: false, reason: "SIZE_MISMATCH", actualSha256, actualSize };
+  if (actualSha256 !== record.sha256Hash.toLowerCase()) return { ok: false, reason: "HASH_MISMATCH", actualSha256, actualSize };
+  return { ok: true, actualSha256, actualSize };
+}
+
 export function getEvidenceActor(request: Request): EvidenceActor | null {
   const session = getSessionFromRequest(request);
-  if (session) return { id: session.userId, role: session.role, email: session.email };
-  const id = request.headers.get("x-actor-id")?.trim();
-  const role = request.headers.get("x-actor-role")?.trim();
-  if (!id || !role || !ACTOR_ROLES.includes(role as ActorRole)) return null;
-  return { id, role: role as ActorRole, email: request.headers.get("x-actor-email")?.trim() || null };
+  // Only a signed session identifies the actor. Unsigned identity headers are never trusted.
+  return session ? { id: session.userId, role: session.role, email: session.email } : null;
 }
 
 export function canActorAccessDeposit(actor: EvidenceActor, deposit: { hostId: string; guestId: string | null; guestEmail: string }): boolean {
