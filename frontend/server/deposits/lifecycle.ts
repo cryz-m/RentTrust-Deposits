@@ -79,38 +79,47 @@ export async function cancelDepositBeforeCheckIn(
     });
   };
 
-  if (deposit.status === "FUNDED" && escrow) {
-    await assertReleaseAllowed(
-      {
-        depositRequestId: deposit.id,
-        actorId,
-        actorRole,
-        operation: "cancel",
-        reason,
-      },
-      {
-        db,
-        listActiveHolds: deps?.listActiveHolds,
-        isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
-      },
-    );
-    const tx = resolveEscrowTxDeps(deps);
-    const rail = deps?.paymentRail ?? getPaymentRailProvider();
-    const fundedEscrow = escrow;
-    // One fund-moving operation per deposit at a time.
-    await withEscrowOperation(escrowOperationStore(db.depositRequest), { deposit, operation: "cancel", allowedStatuses: ["FUNDED"] }, deps?.escrowOperation, async (onSigned) => {
-      const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: fundedEscrow }, { paymentMethod, tx, rail, onSigned });
-      approveTxHash = released.approveTxHash;
-      releaseTxHash = released.releaseTxHash;
-      payout = released.payout;
-      fees = released.fees;
-      escrow = await db.escrowRecord!.update({ where: { id: fundedEscrow.id }, data: { releaseTxHash, releasedToGuestAmount: fees!.net, feesWithheldAmount: fees!.platformFee + fees!.trustlessWorkFee, resolvedAt: new Date() } });
-      // Inside the claim: a second request must see CANCELLED, not FUNDED.
+  // The status observed at read time is also the claim guard. If a concurrent fund commits FUNDED
+  // after this read, the claim fails with 409 instead of cancelling a deposit whose USDC is already
+  // in escrow; when the read was FUNDED, the release happens under the same claim.
+  const observedStatus = deposit.status;
+  const fundedEscrow = observedStatus === "FUNDED" ? escrow : null;
+  // One fund-moving operation per deposit at a time; every cancellable status takes the claim, so a
+  // concurrent fund can never interleave between this read and the transition to CANCELLED.
+  await withEscrowOperation(
+    escrowOperationStore(db.depositRequest),
+    { deposit, operation: "cancel", allowedStatuses: [observedStatus] },
+    deps?.escrowOperation,
+    async (onSigned) => {
+      if (fundedEscrow) {
+        await assertReleaseAllowed(
+          {
+            depositRequestId: deposit.id,
+            actorId,
+            actorRole,
+            operation: "cancel",
+            reason,
+          },
+          {
+            db,
+            listActiveHolds: deps?.listActiveHolds,
+            isComplianceKillSwitchEnabled: deps?.isComplianceKillSwitchEnabled,
+          },
+        );
+        const tx = resolveEscrowTxDeps(deps);
+        const rail = deps?.paymentRail ?? getPaymentRailProvider();
+        const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: fundedEscrow }, { paymentMethod, tx, rail, onSigned });
+        approveTxHash = released.approveTxHash;
+        releaseTxHash = released.releaseTxHash;
+        payout = released.payout;
+        fees = released.fees;
+        escrow = await db.escrowRecord!.update({ where: { id: fundedEscrow.id }, data: { releaseTxHash, releasedToGuestAmount: fees!.net, feesWithheldAmount: fees!.platformFee + fees!.trustlessWorkFee, resolvedAt: new Date() } });
+      }
+      // Inside the claim: a second request must see CANCELLED, not FUNDED/PENDING_FUND.
       updatedDeposit = await transitionToCancelled();
-    });
-  }
+    },
+  );
 
-  if (updatedDeposit === undefined) updatedDeposit = await transitionToCancelled();
   return { deposit: updatedDeposit, escrow, releaseTxHash, payout };
 }
 

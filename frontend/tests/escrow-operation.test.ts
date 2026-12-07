@@ -259,6 +259,154 @@ test("concurrent manual release and cancellation move the funds once", async () 
   assert.equal(row().escrowOperation, null);
 });
 
+test("cancel from PENDING_FUND takes the claim, blocks funding, and returns", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+
+  let releaseTransition!: () => void;
+  const transitionGate = new Promise<void>((resolve) => {
+    releaseTransition = resolve;
+  });
+  let insideClaim!: () => void;
+  const claimEntered = new Promise<void>((resolve) => {
+    insideClaim = resolve;
+  });
+  const paused = {
+    ...deps,
+    transitionStatus: async (input: Parameters<NonNullable<typeof deps.transitionStatus>>[0]) => {
+      if (input.toStatus === "CANCELLED") {
+        insideClaim();
+        await transitionGate;
+      }
+      return deps.transitionStatus(input);
+    },
+  };
+
+  const cancelling = cancelDepositBeforeCheckIn(
+    { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+    paused,
+  );
+  await claimEntered;
+  assert.equal(row().escrowOperation, "cancel");
+
+  // While cancel holds the claim no fund can start.
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 0);
+
+  releaseTransition();
+  const result = await cancelling;
+  assert.equal(row().status, "CANCELLED");
+  assert.equal(row().escrowOperation, null);
+  assert.equal(result.releaseTxHash, null);
+  assert.equal(sentOps("approveMilestone"), 0);
+  assert.equal(sentOps("releaseFunds"), 0);
+
+  // Once cancelled a fund cannot run either.
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 0);
+});
+
+test("a fund that commits FUNDED after the cancel read makes the cancel claim fail with 409", async () => {
+  const { deps, depositId, row, sentOps, store } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+
+  let firstRead = true;
+  const racing = {
+    ...deps,
+    db: {
+      ...store,
+      depositRequest: {
+        ...store.depositRequest,
+        findUnique: async (args: { where: { id: string }; include?: Record<string, unknown> }) => {
+          const snapshot = await store.depositRequest.findUnique(args);
+          // A concurrent fund commits after this read but before the claim CAS.
+          if (firstRead) {
+            firstRead = false;
+            await store.depositRequest.update({ where: { id: depositId }, data: { status: "FUNDED" } });
+          }
+          return snapshot;
+        },
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      cancelDepositBeforeCheckIn(
+        { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+        racing,
+      ),
+    is409,
+  );
+  assert.equal(row().status, "FUNDED");
+  assert.equal(row().escrowOperation, null);
+  assert.equal(sentOps("approveMilestone"), 0);
+  assert.equal(sentOps("releaseFunds"), 0);
+  assert.equal(
+    store.audits.filter(
+      (a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_CANCELLED",
+    ).length,
+    0,
+  );
+});
+
+test("concurrent funded cancels release the escrow exactly once", async () => {
+  const { deps, depositId, row, sentOps, store } = await fundedDeposit();
+  const results = await Promise.allSettled([
+    cancelDepositBeforeCheckIn(
+      { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+      deps,
+    ),
+    cancelDepositBeforeCheckIn(
+      { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+      deps,
+    ),
+  ]);
+  const fulfilled = results.filter((r) => r.status === "fulfilled");
+  assert.equal(fulfilled.length, 1);
+  assert.equal(results.filter((r) => r.status === "rejected" && is409(r.reason)).length, 1);
+  assert.equal(row().status, "CANCELLED");
+  assert.equal(row().escrowOperation, null);
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.match(String((fulfilled[0] as PromiseFulfilledResult<{ releaseTxHash: string | null }>).value.releaseTxHash), /^[a-f0-9]{64}$/);
+  assert.equal(
+    store.audits.filter(
+      (a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_CANCELLED",
+    ).length,
+    1,
+  );
+});
+
+test("cancel from DRAFT takes the claim and cancels without escrow calls", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  const result = await cancelDepositBeforeCheckIn(
+    { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+    deps,
+  );
+  assert.equal(row().status, "CANCELLED");
+  assert.equal(row().escrowOperation, null);
+  assert.equal(result.releaseTxHash, null);
+  assert.equal(sentOps("deployEscrow"), 0);
+  assert.equal(sentOps("fundEscrow"), 0);
+});
+
+test("the fund path still funds once after the cancel claim change", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  const funded = await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  assert.equal(row().status, "FUNDED");
+  assert.equal(row().escrowOperation, null);
+  assert.match(String(funded.escrow.fundTxHash), /^[a-f0-9]{64}$/);
+  assert.equal(sentOps("fundEscrow"), 1);
+});
+
 test("a release that landed but was not recorded requires reconciliation and is never resubmitted", async () => {
   const { deps, depositId, row, sentOps } = await fundedDeposit();
   const crashing = {
