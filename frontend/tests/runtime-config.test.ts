@@ -9,8 +9,14 @@ import {
   assertProductionReadiness,
   checkPlatformUsdcTrustline,
   findProductionConfigProblems,
+  getConfiguredStellarNetwork,
   getRuntimeModes,
 } from "../server/config/runtime-config.ts";
+import {
+  isProductionEnvironment,
+  screenDepositForRelease,
+} from "../server/compliance/screening.ts";
+import { getNetworkPassphrase } from "../server/stellar/transactions.ts";
 import { getHealthStatus } from "../server/health.ts";
 import {
   NotificationConfigurationError,
@@ -68,6 +74,117 @@ const developmentEnv = {
   NODE_ENV: "development",
   EMAIL_PROVIDER_API_KEY: "replace-with-email-provider-api-key",
 };
+
+/** Runs `fn` with `vars` applied to `process.env`, restoring every value afterwards. */
+function withEnv<T>(vars: Record<string, string | undefined>, fn: () => T): T {
+  const env = process.env as Record<string, string | undefined>;
+  const previous = Object.fromEntries(Object.keys(vars).map((name) => [name, env[name]]));
+  for (const [name, value] of Object.entries(vars)) {
+    if (value === undefined) delete env[name];
+    else env[name] = value;
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete env[name];
+      else env[name] = value;
+    }
+  }
+}
+
+test("production detection: APP_ENV only overrides for values it recognizes", () => {
+  // [APP_ENV, result on NODE_ENV=production, result on NODE_ENV=development]
+  const cases: Array<[string | undefined, boolean, boolean]> = [
+    // A known production name is production, whatever NODE_ENV says.
+    ["production", true, true],
+    ["prod", true, true],
+    ["mainnet", true, true],
+    [" Production ", true, true],
+    // Known non-production names keep the deployed-staging behavior.
+    ["development", false, false],
+    ["dev", false, false],
+    ["local", false, false],
+    ["test", false, false],
+    ["staging", false, false],
+    ["preview", false, false],
+    ["  staging  ", false, false],
+    // Empty, whitespace-only or misspelled APP_ENV falls back to NODE_ENV.
+    ["", true, false],
+    ["   ", true, false],
+    ["prodution", true, false],
+    [undefined, true, false],
+  ];
+  for (const [APP_ENV, onProduction, onDevelopment] of cases) {
+    assert.equal(
+      isProductionEnvironment({ NODE_ENV: "production", APP_ENV }),
+      onProduction,
+      `APP_ENV=${JSON.stringify(APP_ENV)} on NODE_ENV=production`,
+    );
+    assert.equal(
+      isProductionEnvironment({ NODE_ENV: "development", APP_ENV }),
+      onDevelopment,
+      `APP_ENV=${JSON.stringify(APP_ENV)} on NODE_ENV=development`,
+    );
+  }
+  assert.equal(isProductionEnvironment({}), false);
+  assert.equal(isProductionEnvironment({ NODE_ENV: "  production  " }), true);
+});
+
+test("production detection: an empty or misspelled APP_ENV never disables the production guards", async () => {
+  for (const APP_ENV of ["", "   ", "prodution"]) {
+    const env = productionEnv({ APP_ENV });
+    assert.throws(() => assertProductionConfig(env), ProductionConfigError);
+    assert.equal(resolvePaymentRailMode(env), "not-configured");
+    // Unconfigured screening blocks in production instead of returning the dev no-op.
+    assert.equal(
+      (
+        await screenDepositForRelease(
+          { depositRequestId: "dep_1" },
+          { env: { NODE_ENV: "production", APP_ENV } },
+        )
+      ).status,
+      "ERROR",
+    );
+    assert.equal(
+      (
+        await screenDepositForRelease(
+          { depositRequestId: "dep_1" },
+          { env: { NODE_ENV: "development", APP_ENV } },
+        )
+      ).status,
+      "CLEAR",
+    );
+  }
+});
+
+test("stellar passphrase: the signer normalizes the network like the validator does", () => {
+  const cases: Array<[string | undefined, string]> = [
+    ["MAINNET", Networks.PUBLIC],
+    ["mainnet", Networks.PUBLIC],
+    [" MAINNET ", Networks.PUBLIC],
+    ["TESTNET", Networks.TESTNET],
+    ["testnet", Networks.TESTNET],
+    [undefined, Networks.TESTNET],
+  ];
+  for (const [network, passphrase] of cases) {
+    withEnv({ NEXT_PUBLIC_STELLAR_NETWORK: network, STELLAR_NETWORK_PASSPHRASE: undefined }, () => {
+      assert.equal(getNetworkPassphrase(), passphrase, `NEXT_PUBLIC_STELLAR_NETWORK=${network}`);
+      assert.equal(
+        getConfiguredStellarNetwork({ NEXT_PUBLIC_STELLAR_NETWORK: network }) === "MAINNET",
+        passphrase === Networks.PUBLIC,
+        `validator and signer disagree for NEXT_PUBLIC_STELLAR_NETWORK=${network}`,
+      );
+    });
+  }
+});
+
+test("stellar passphrase: an explicit STELLAR_NETWORK_PASSPHRASE still wins", () => {
+  withEnv(
+    { NEXT_PUBLIC_STELLAR_NETWORK: "mainnet", STELLAR_NETWORK_PASSPHRASE: ` ${Networks.TESTNET} ` },
+    () => assert.equal(getNetworkPassphrase(), Networks.TESTNET),
+  );
+});
 
 test("payment rail: production refuses every provider with PAYMENT_RAIL_NOT_CONFIGURED", () => {
   for (const env of [

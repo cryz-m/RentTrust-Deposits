@@ -47,12 +47,30 @@ export interface ScreenDepositForReleaseDeps {
 }
 
 const PRODUCTION_ENV_NAMES = new Set(["production", "prod", "mainnet"]);
+const NON_PRODUCTION_ENV_NAMES = new Set([
+  "development",
+  "dev",
+  "local",
+  "test",
+  "staging",
+  "preview",
+]);
 
+const normalizeEnvName = (value: string | undefined): string => (value ?? "").trim().toLowerCase();
+
+/**
+ * Whether this process runs as production. `APP_ENV` is an operator override,
+ * but only for values it recognizes: an empty, whitespace-only or misspelled
+ * `APP_ENV` (`prodution`) must not turn production mode off, so it falls back
+ * to `NODE_ENV`, which every deployed build sets to `production`.
+ */
 export function isProductionEnvironment(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  const environment = (env.APP_ENV ?? env.NODE_ENV ?? "").trim().toLowerCase();
-  return PRODUCTION_ENV_NAMES.has(environment);
+  const appEnvironment = normalizeEnvName(env.APP_ENV);
+  if (NON_PRODUCTION_ENV_NAMES.has(appEnvironment)) return false;
+  if (PRODUCTION_ENV_NAMES.has(appEnvironment)) return true;
+  return PRODUCTION_ENV_NAMES.has(normalizeEnvName(env.NODE_ENV));
 }
 
 /**
