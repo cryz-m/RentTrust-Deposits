@@ -60,6 +60,25 @@ enum ClaimDisputeStatus {
   CANCELLED
 }
 
+enum KycDocumentType {
+  NATIONAL_ID
+  PASSPORT
+  RESIDENCY_CARD
+  OTHER
+}
+
+enum KycStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum KycSource {
+  SELF_SERVICE
+  PUBLIC_DEPOSIT_LINK
+  LEGACY_NOTES_BACKFILL
+}
+
 model User {
   id               String    @id @default(cuid())
   email            String    @unique
@@ -72,14 +91,17 @@ model User {
   updatedAt        DateTime  @updatedAt
 
   properties        Property[]
-  hostedDeposits    DepositRequest[] @relation("HostDeposits")
-  guestDeposits     DepositRequest[] @relation("GuestDeposits")
-  uploadedEvidences EvidenceFile[]   @relation("EvidenceUploader")
-  proposedClaims    ClaimDispute[]   @relation("ClaimProposer")
-  mediatedClaims    ClaimDispute[]   @relation("ClaimMediator")
-  auditEvents       AuditEvent[]     @relation("AuditActor")
-  hostStayRequests  StayRequest[]    @relation("HostStayRequests")
-  guestStayRequests StayRequest[]    @relation("GuestStayRequests")
+  hostedDeposits    DepositRequest[]  @relation("HostDeposits")
+  guestDeposits     DepositRequest[]  @relation("GuestDeposits")
+  uploadedEvidences EvidenceFile[]    @relation("EvidenceUploader")
+  proposedClaims    ClaimDispute[]    @relation("ClaimProposer")
+  mediatedClaims    ClaimDispute[]    @relation("ClaimMediator")
+  auditEvents       AuditEvent[]      @relation("AuditActor")
+  hostStayRequests  StayRequest[]     @relation("HostStayRequests")
+  guestStayRequests StayRequest[]     @relation("GuestStayRequests")
+  kycCustomer       Customer?         @relation("UserKycCustomer")
+  kycSubmissions    KycVerification[] @relation("KycSubmitter")
+  kycReviews        KycVerification[] @relation("KycReviewer")
 
   @@index([role])
 }
@@ -160,14 +182,15 @@ model DepositRequest {
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
-  property       Property       @relation(fields: [propertyId], references: [id], onDelete: Restrict)
-  host           User           @relation("HostDeposits", fields: [hostId], references: [id], onDelete: Restrict)
-  guest          User?          @relation("GuestDeposits", fields: [guestId], references: [id], onDelete: SetNull)
-  escrowRecord   EscrowRecord?
-  evidenceFiles  EvidenceFile[]
-  claimsDisputes ClaimDispute[]
-  auditEvents    AuditEvent[]
-  stayRequest    StayRequest?
+  property         Property          @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  host             User              @relation("HostDeposits", fields: [hostId], references: [id], onDelete: Restrict)
+  guest            User?             @relation("GuestDeposits", fields: [guestId], references: [id], onDelete: SetNull)
+  escrowRecord     EscrowRecord?
+  evidenceFiles    EvidenceFile[]
+  claimsDisputes   ClaimDispute[]
+  auditEvents      AuditEvent[]
+  stayRequest      StayRequest?
+  kycVerifications KycVerification[]
 
   @@index([status])
   @@index([checkoutAt])
@@ -281,4 +304,51 @@ model AuditEvent {
   @@index([depositRequestId, createdAt])
   @@index([actorId])
   @@index([eventType])
+}
+
+model Customer {
+  id                   String           @id @default(cuid())
+  userId               String?          @unique
+  email                String?
+  documentType         KycDocumentType?
+  documentIdCiphertext String?
+  documentIdHash       String?          @unique
+  documentIdLast4      String?
+  retentionUntil       DateTime?
+  legalHold            Boolean          @default(false)
+  legalHoldReason      String?
+  legalHoldSetAt       DateTime?
+  erasedAt             DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  user          User?             @relation("UserKycCustomer", fields: [userId], references: [id], onDelete: SetNull)
+  verifications KycVerification[]
+
+  @@index([email])
+  @@index([retentionUntil])
+  @@index([legalHold])
+}
+
+model KycVerification {
+  id               String    @id @default(cuid())
+  customerId       String
+  depositRequestId String?
+  status           KycStatus @default(PENDING)
+  source           KycSource @default(SELF_SERVICE)
+  submittedById    String?
+  reviewedById     String?
+  reviewedAt       DateTime?
+  rejectionReason  String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  customer       Customer        @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: SetNull)
+  submittedBy    User?           @relation("KycSubmitter", fields: [submittedById], references: [id], onDelete: SetNull)
+  reviewedBy     User?           @relation("KycReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([customerId, createdAt])
+  @@index([depositRequestId])
+  @@index([status])
 }

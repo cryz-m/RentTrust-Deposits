@@ -19,4 +19,12 @@ test("validateGuestInfoPayload enforces required fields and Ley 7472 acceptance"
     ok: true,
     data: { guestName: "Ana", guestEmail: "ana@ex.com", guestPhone: "+506 8888 8888", documentId: "1-1234" },
   });
+  assert.deepEqual(
+    validateGuestInfoPayload({ guestName: "Ana", guestEmail: "ana@ex.com", guestPhone: "+506 8888 8888", documentId: "AB12345", documentType: "passport", acceptedTerms: true }),
+    { ok: true, data: { guestName: "Ana", guestEmail: "ana@ex.com", guestPhone: "+506 8888 8888", documentId: "AB12345", documentType: "PASSPORT" } },
+  );
+  assert.equal(
+    validateGuestInfoPayload({ guestName: "Ana", guestEmail: "ana@ex.com", guestPhone: "+506 8888 8888", documentType: "drivers-license", acceptedTerms: true }).ok,
+    false,
+  );
 });

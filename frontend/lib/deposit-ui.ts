@@ -57,7 +57,10 @@ export function formatCountdown(
   return `Auto-devolución en ${Math.max(1, minutes)}m`;
 }
 
-export interface GuestInfoInput { guestName: string; guestEmail: string; guestPhone: string; documentId?: string }
+export interface GuestInfoInput { guestName: string; guestEmail: string; guestPhone: string; documentId?: string; documentType?: GuestDocumentType }
+
+export type GuestDocumentType = "NATIONAL_ID" | "PASSPORT" | "RESIDENCY_CARD" | "OTHER";
+const GUEST_DOCUMENT_TYPES: readonly GuestDocumentType[] = ["NATIONAL_ID", "PASSPORT", "RESIDENCY_CARD", "OTHER"];
 
 export function formatPublicAmount(amount: number, currency: string): string {
   const code = currency === "USDC" ? "USD" : currency;
@@ -72,6 +75,14 @@ export const DEPOSITS_CHANGED_EVENT = "renttrust:deposits-changed";
 
 export const formatAutoReturnWindow = (hours: number): string => `Devolución automática en ${hours}h post check-out`;
 
+/**
+ * Builds non-sensitive checkout notes. KYC documents are stored in the encrypted
+ * Customer/KycVerification tables and must never be serialized into this field.
+ */
+export function buildGuestInfoNotes(input: { guestPhone: string; documentId?: string }): string {
+  return JSON.stringify({ guestPhone: input.guestPhone.trim() });
+}
+
 export function validateGuestInfoPayload(raw: unknown): { ok: true; data: GuestInfoInput } | { ok: false; error: string } {
   if (!raw || typeof raw !== "object") return { ok: false, error: "Invalid request payload." };
   const b = raw as Record<string, unknown>;
@@ -79,9 +90,14 @@ export function validateGuestInfoPayload(raw: unknown): { ok: true; data: GuestI
   const guestEmail = typeof b.guestEmail === "string" ? b.guestEmail.trim().toLowerCase() : "";
   const guestPhone = typeof b.guestPhone === "string" ? b.guestPhone.trim() : "";
   const documentId = typeof b.documentId === "string" ? b.documentId.trim() : "";
+  const rawDocumentType = typeof b.documentType === "string" ? b.documentType.trim().toUpperCase() : "";
+  const documentType = GUEST_DOCUMENT_TYPES.includes(rawDocumentType as GuestDocumentType)
+    ? (rawDocumentType as GuestDocumentType)
+    : undefined;
   if (!guestName) return { ok: false, error: "Full name is required." };
   if (!guestEmail || !guestEmail.includes("@") || !guestEmail.includes(".")) return { ok: false, error: "Valid email is required." };
   if (guestPhone.length < 6) return { ok: false, error: "Valid WhatsApp phone number is required." };
+  if (rawDocumentType && !documentType) return { ok: false, error: "Invalid document type." };
   if (b.acceptedTerms !== true) return { ok: false, error: "You must accept the refundable deposit rules." };
-  return { ok: true, data: { guestName, guestEmail, guestPhone, ...(documentId ? { documentId } : {}) } };
+  return { ok: true, data: { guestName, guestEmail, guestPhone, ...(documentId ? { documentId } : {}), ...(documentType ? { documentType } : {}) } };
 }

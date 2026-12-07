@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { validateGuestInfoPayload } from "@/lib/deposit-ui";
+import { buildGuestInfoNotes, validateGuestInfoPayload } from "@/lib/deposit-ui";
 import { buildConsentRecord } from "@/lib/legal-cr";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { prisma } from "@/server/db";
+import { submitKycDocument, type KycDb } from "@/server/kyc/service";
 import { parsePropertyDescription } from "@/server/properties/service";
 
 export async function GET(_request: Request, context: { params: Promise<{ slug: string }> }) {
@@ -53,14 +54,28 @@ export async function POST(request: Request, context: { params: Promise<{ slug: 
 
   const session = getSessionFromRequest(request);
   const consent = buildConsentRecord({ request });
-  const { guestName, guestEmail, guestPhone, documentId } = parsed.data;
-  const notes = JSON.stringify({ guestPhone, ...(documentId ? { documentId } : {}) });
+  const { guestName, guestEmail, guestPhone, documentId, documentType } = parsed.data;
+  const notes = buildGuestInfoNotes({ guestPhone, documentId });
   const deposit = await prisma.$transaction(async (tx) => {
     const saved = await tx.depositRequest.update({
       where: { id: record.id },
       data: { guestName, guestEmail, notes, ...(session ? { guestId: session.userId } : {}) },
       select: { id: true, publicSlug: true, guestName: true, guestEmail: true, status: true },
     });
+    if (documentId) {
+      await submitKycDocument(
+        {
+          actorId: session?.userId ?? null,
+          actorRole: session?.role ?? "GUEST",
+          actorEmail: guestEmail,
+          documentType: documentType ?? "OTHER",
+          documentId,
+          depositRequestId: record.id,
+          source: "PUBLIC_DEPOSIT_LINK",
+        },
+        { db: tx as unknown as KycDb },
+      );
+    }
     await tx.auditEvent.create({
       data: {
         depositRequestId: record.id, actorId: session?.userId ?? null, actorRole: session?.role ?? "GUEST",
