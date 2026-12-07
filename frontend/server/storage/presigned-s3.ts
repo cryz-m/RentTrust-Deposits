@@ -132,24 +132,63 @@ export function createPresignedEvidenceUpload(p: {
   return { url, headers };
 }
 
+export type EvidenceVerificationFailureReason =
+  | "OBJECT_NOT_FOUND"
+  | "SIZE_MISMATCH"
+  | "HASH_MISMATCH"
+  | "STORAGE_ERROR";
+
 export type EvidenceVerification =
   | { ok: true; actualSha256: string; actualSize: number }
-  | { ok: false; reason: "OBJECT_NOT_FOUND" | "SIZE_MISMATCH" | "HASH_MISMATCH"; actualSha256?: string; actualSize?: number };
+  | {
+      ok: false;
+      reason: EvidenceVerificationFailureReason;
+      actualSha256?: string;
+      actualSize?: number;
+    };
 
-/** Downloads the stored object and recomputes its size and SHA-256 server-side. */
+export const DEFAULT_EVIDENCE_FETCH_TIMEOUT_MS = 15_000;
+
+/**
+ * Downloads the stored object and recomputes its size and SHA-256 server-side.
+ * Only a real 404 is treated as a missing object (still uploading); any other
+ * failure to read the object is a storage error, never a hash mismatch.
+ */
 export async function verifyStoredEvidence(
   record: { storageKey: string; sizeBytes: number; sha256Hash: string },
-  deps: { fetchFn?: typeof fetch; config?: StorageConfig } = {},
+  deps: { fetchFn?: typeof fetch; config?: StorageConfig; timeoutMs?: number } = {},
 ): Promise<EvidenceVerification> {
-  const readUrl = createPresignedStorageUrl({ method: "GET", key: record.storageKey, expiresInSeconds: 60, config: deps.config });
-  const res = await (deps.fetchFn ?? fetch)(readUrl);
-  if (!res.ok) return { ok: false, reason: "OBJECT_NOT_FOUND" };
-  const bytes = Buffer.from(await res.arrayBuffer());
-  const actualSha256 = createHash("sha256").update(bytes).digest("hex");
-  const actualSize = bytes.length;
-  if (actualSize !== record.sizeBytes) return { ok: false, reason: "SIZE_MISMATCH", actualSha256, actualSize };
-  if (actualSha256 !== record.sha256Hash.toLowerCase()) return { ok: false, reason: "HASH_MISMATCH", actualSha256, actualSize };
-  return { ok: true, actualSha256, actualSize };
+  const readUrl = createPresignedStorageUrl({
+    method: "GET",
+    key: record.storageKey,
+    expiresInSeconds: 60,
+    config: deps.config,
+  });
+  const timeoutMs =
+    deps.timeoutMs !== undefined && deps.timeoutMs > 0
+      ? deps.timeoutMs
+      : DEFAULT_EVIDENCE_FETCH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await (deps.fetchFn ?? fetch)(readUrl, { signal: controller.signal });
+    if (res.status === 404) return { ok: false, reason: "OBJECT_NOT_FOUND" };
+    // 401/403/5xx and misconfiguration leave the object's integrity unknown;
+    // the caller records a failed verification instead of a retryable 404.
+    if (!res.ok) return { ok: false, reason: "STORAGE_ERROR" };
+    const bytes = Buffer.from(await res.arrayBuffer());
+    const actualSha256 = createHash("sha256").update(bytes).digest("hex");
+    const actualSize = bytes.length;
+    if (actualSize !== record.sizeBytes)
+      return { ok: false, reason: "SIZE_MISMATCH", actualSha256, actualSize };
+    if (actualSha256 !== record.sha256Hash.toLowerCase())
+      return { ok: false, reason: "HASH_MISMATCH", actualSha256, actualSize };
+    return { ok: true, actualSha256, actualSize };
+  } catch {
+    return { ok: false, reason: "STORAGE_ERROR" };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function getEvidenceActor(request: Request): EvidenceActor | null {
@@ -177,16 +216,24 @@ export interface EvidenceConfirmRow {
   verificationFailedAt: Date | null;
 }
 
+export interface EvidenceConfirmStore {
+  evidenceFile: {
+    findUnique(args: { where: { id: string } }): Promise<EvidenceConfirmRow | null>;
+    updateMany(args: {
+      where: { id: string; verifiedAt: null };
+      data: { verifiedAt: Date };
+    }): Promise<{ count: number }>;
+    update(args: {
+      where: { id: string };
+      data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
+    }): Promise<unknown>;
+  };
+  auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
+}
+
 export interface EvidenceConfirmDeps {
-  db?: {
-    evidenceFile: {
-      findUnique(args: { where: { id: string } }): Promise<EvidenceConfirmRow | null>;
-      update(args: {
-        where: { id: string };
-        data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
-      }): Promise<unknown>;
-    };
-    auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
+  db?: EvidenceConfirmStore & {
+    $transaction?<T>(fn: (tx: EvidenceConfirmStore) => Promise<T>): Promise<T>;
   };
   verify?: (record: EvidenceConfirmRow) => Promise<EvidenceVerification>;
   now?: () => Date;
@@ -194,7 +241,11 @@ export interface EvidenceConfirmDeps {
 
 export type EvidenceConfirmResult =
   | { status: 200; evidenceId: string; verifiedAt: Date }
-  | { status: 403 | 404 | 422; error: string; reason?: "OBJECT_NOT_FOUND" | "SIZE_MISMATCH" | "HASH_MISMATCH" };
+  | {
+      status: 403 | 404 | 422;
+      error: string;
+      reason?: EvidenceVerificationFailureReason;
+    };
 
 /**
  * Called by the uploader after the presigned PUT. The server downloads the
@@ -218,8 +269,12 @@ export async function confirmEvidenceUpload(
 
   const result = await (deps.verify ?? verifyStoredEvidence)(evidence);
   const now = deps.now?.() ?? new Date();
+  const failureMessage = (reason: EvidenceVerificationFailureReason) =>
+    reason === "STORAGE_ERROR"
+      ? "Stored evidence could not be verified."
+      : "Stored evidence does not match the declared file.";
   if (!result.ok) {
-    // A missing object may still be uploading; only a real mismatch is final.
+    // A missing object may still be uploading; a mismatch or storage failure is final.
     if (result.reason !== "OBJECT_NOT_FOUND") {
       await db.evidenceFile.update({
         where: { id: evidence.id },
@@ -235,18 +290,33 @@ export async function confirmEvidenceUpload(
         },
       });
     }
-    return { status: 422, error: "Stored evidence does not match the declared file.", reason: result.reason };
+    return { status: 422, error: failureMessage(result.reason), reason: result.reason };
   }
 
-  await db.evidenceFile.update({ where: { id: evidence.id }, data: { verifiedAt: now } });
-  await db.auditEvent.create({
-    data: {
-      depositRequestId: evidence.depositRequestId,
-      actorId: input.actorId,
-      actorRole: input.actorRole,
-      eventType: "EVIDENCE_VERIFIED",
-      metadata: { evidenceId: evidence.id, stage: evidence.stage, sha256: result.actualSha256, sizeBytes: result.actualSize },
-    },
-  });
-  return { status: 200, evidenceId: evidence.id, verifiedAt: now };
+  const confirmVerified = async (tx: EvidenceConfirmStore): Promise<EvidenceConfirmResult> => {
+    // Conditional update: concurrent confirms (and the DB immutability trigger)
+    // must not write verifiedAt twice or emit a duplicate audit event.
+    const updated = await tx.evidenceFile.updateMany({
+      where: { id: evidence.id, verifiedAt: null },
+      data: { verifiedAt: now },
+    });
+    if (updated.count === 0) {
+      const current = await tx.evidenceFile.findUnique({ where: { id: evidence.id } });
+      if (current?.verifiedAt) {
+        return { status: 200, evidenceId: current.id, verifiedAt: current.verifiedAt };
+      }
+      return { status: 422, error: "Stored evidence does not match the declared file." };
+    }
+    await tx.auditEvent.create({
+      data: {
+        depositRequestId: evidence.depositRequestId,
+        actorId: input.actorId,
+        actorRole: input.actorRole,
+        eventType: "EVIDENCE_VERIFIED",
+        metadata: { evidenceId: evidence.id, stage: evidence.stage, sha256: result.actualSha256, sizeBytes: result.actualSize },
+      },
+    });
+    return { status: 200, evidenceId: evidence.id, verifiedAt: now };
+  };
+  return db.$transaction ? db.$transaction(confirmVerified) : confirmVerified(db);
 }

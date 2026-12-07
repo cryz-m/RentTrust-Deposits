@@ -51,7 +51,8 @@ migration `20261207120000_audit_chain_legal_hold`).
 - **Legal hold.** `Customer.legalHold` already blocks KYC erasure and the retention
   purge in `server/kyc/service.ts`. A second trigger now enforces it in Postgres:
   a held `Customer` cannot be deleted, have `erasedAt` set, or have `email` /
-  `documentIdCiphertext` cleared. Release the hold first.
+  `documentIdCiphertext` cleared; `TRUNCATE "Customer"` is rejected while any
+  row is held. Release the hold first.
 - **Counsel export.** `GET /api/admin/audit/export?depositRequestId=&from=&to=`
   (admin session + MFA step-up) returns `renttrust.audit-export.v1` JSON: the
   verification report, and per event the sequence, ids, statuses, redacted
@@ -63,11 +64,12 @@ migration `20261207120000_audit_chain_legal_hold`).
   10,000 events (`truncated: true`); narrow the date range beyond that.
 - **Signed export.** Each export carries an Ed25519 `signature` over the
   canonical JSON (sorted keys) of the export without `signature`, plus the
-  signer's SPKI public key and `keyId`. `verifyAuditExportSignature` checks it;
-  counsel should pin the production public key rather than trust the embedded
-  one. The key is `AUDIT_EXPORT_SIGNING_KEY` (32-byte seed, 64 hex chars);
-  production refuses to export without it. Dev/test sign with a fixed, public
-  dev key and mark `mode: "development"`.
+  signer's SPKI public key and `keyId`. `verifyAuditExportSignature` checks it
+  against the app's configured public key by default; an external verifier can
+  pass a pinned key instead of trusting the embedded one. The key is
+  `AUDIT_EXPORT_SIGNING_KEY` (32-byte seed, 64 hex chars); production and any
+  unrecognized environment refuse to export without it. Dev/test sign with a
+  fixed, public dev key and mark `mode: "development"`.
 - **No physical delete.** `DepositRequest`, `EscrowRecord`, `ClaimDispute`,
   `DepositHold` and `EvidenceFile` reject `DELETE`/`TRUNCATE` in Postgres, and
   their foreign keys to `DepositRequest` are `ON DELETE RESTRICT` (no cascade).
@@ -77,10 +79,11 @@ migration `20261207120000_audit_chain_legal_hold`).
   re-downloads and re-hashes the object. A mismatch sets
   `verificationFailedAt` / `verificationFailureReason` and records
   `EVIDENCE_VERIFICATION_FAILED` instead of deleting the row; a match records
-  `EVIDENCE_VERIFIED`. A trigger keeps the hashed fields (`storageKey`,
-  `sha256Hash`, `sizeBytes`, `mimeType`, owner, stage) immutable and each
-  verification outcome write-once. Failed uploads do not count toward the
-  arrival-evidence quota.
+  `EVIDENCE_VERIFIED`. A missing object (404) stays retryable; auth, server or
+  timeout failures are recorded as `STORAGE_ERROR`. A trigger keeps the hashed
+  fields (`storageKey`, `sha256Hash`, `sizeBytes`, `mimeType`, owner, stage)
+  immutable and each verification outcome write-once. Failed uploads do not
+  count toward the arrival-evidence quota.
 - **Bucket (infrastructure, not code).** Enable versioning and a default
   retention / Object Lock (or R2 bucket lock rule) on the evidence bucket so an
   object cannot be overwritten or deleted after confirmation.

@@ -9,6 +9,7 @@ import {
   computeAuditChainHash,
   computeAuditContentHash,
   exportAuditTrail,
+  getAuditExportSigningKey,
   redactAuditMetadata,
   sealAuditChain,
   verifyAuditChain,
@@ -26,6 +27,8 @@ import {
 import { createInMemoryKycStore } from "./helpers/kyc-store.ts";
 
 process.env.KYC_ENCRYPTION_KEY = "d".repeat(64);
+// Export tests that do not pass an explicit env rely on the dev signing key.
+(process.env as Record<string, string | undefined>).NODE_ENV = "test";
 
 type Where = Record<string, unknown>;
 
@@ -67,6 +70,19 @@ function compare(
     if (left > right) return direction === "asc" ? 1 : -1;
   }
   return 0;
+}
+
+/** Runs a check with the process-level app signing key set (or unset). */
+function withAuditSigningKey<T>(key: string | undefined, fn: () => T): T {
+  const previous = process.env.AUDIT_EXPORT_SIGNING_KEY;
+  if (key === undefined) delete process.env.AUDIT_EXPORT_SIGNING_KEY;
+  else process.env.AUDIT_EXPORT_SIGNING_KEY = key;
+  try {
+    return fn();
+  } finally {
+    if (previous === undefined) delete process.env.AUDIT_EXPORT_SIGNING_KEY;
+    else process.env.AUDIT_EXPORT_SIGNING_KEY = previous;
+  }
 }
 
 /** Prisma-shaped audit store. `rows` is exposed so tests can tamper with it like a DBA could. */
@@ -332,6 +348,70 @@ test("export is stable, carries hashes, redacts personal data and records itself
   );
 });
 
+test("export orders events by chain sequence, not createdAt", async () => {
+  const { db, rows } = createAuditStore();
+  await seedLifecycle(db);
+  await sealAuditChain({}, { db });
+
+  // Make sequence order disagree with createdAt order and rebuild the hashes so
+  // the chain still verifies; an export ordered by createdAt would reorder it.
+  rows[1].createdAt = new Date("2026-12-07T00:00:03.500Z");
+  rows[2].createdAt = new Date("2026-12-07T00:00:02.500Z");
+  let prevHash = AUDIT_CHAIN_GENESIS_HASH;
+  for (const [index, row] of rows.entries()) {
+    row.sequence = index + 1;
+    row.prevHash = prevHash;
+    row.contentHash = computeAuditContentHash(row);
+    row.chainHash = computeAuditChainHash(row.sequence, prevHash, row.contentHash);
+    prevHash = row.chainHash;
+  }
+
+  const exported = await exportAuditTrail(
+    { actorId: "med_1", actorRole: "ADMIN_MEDIATOR", depositRequestId: "dep_1" },
+    { db, now: () => new Date("2026-12-07T02:00:00.000Z") },
+  );
+  assert.equal(exported.verification.ok, true);
+  assert.deepEqual(
+    exported.events.map((event) => event.sequence),
+    [1, 2, 3, 4],
+  );
+  assert.deepEqual(
+    exported.events.map((event) => event.id),
+    rows.slice(0, 4).map((row) => row.id),
+  );
+});
+
+test("export never includes links beyond the verified head", async () => {
+  const { db, rows } = createAuditStore();
+  await seedLifecycle(db);
+  await sealAuditChain({}, { db });
+
+  // Unsealed rows are not chain links and must not appear in a signed export.
+  await db.auditEvent.create({
+    data: { depositRequestId: "dep_1", eventType: "STILL_UNSEALED" },
+  });
+  // Break the last sealed link: verification stops at sequence 3.
+  (rows[3].metadata as Record<string, unknown>).fundTxHash = "forged";
+
+  const exported = await exportAuditTrail(
+    { actorId: "med_1", actorRole: "ADMIN_MEDIATOR", depositRequestId: "dep_1" },
+    { db, now: () => new Date("2026-12-07T02:00:00.000Z") },
+  );
+
+  assert.equal(exported.verification.ok, false);
+  assert.equal(exported.verification.headSequence, 3);
+  assert.equal(exported.eventCount, 3);
+  assert.deepEqual(
+    exported.events.map((event) => event.sequence),
+    [1, 2, 3],
+  );
+  assert.ok(
+    exported.events.every(
+      (event) => event.sequence !== null && event.sequence <= exported.verification.headSequence,
+    ),
+  );
+});
+
 test("export does not leak KYC identity data and legal hold blocks the retention purge", async () => {
   const kyc = createInMemoryKycStore();
   kyc.seedDeposit({
@@ -470,15 +550,25 @@ test("migration makes audit rows append-only and enforces legal hold in Postgres
   }
   assert.match(sql, /under legal hold and identity data cannot be changed/);
   assert.match(sql, /under legal hold and cannot be erased/);
+
+  // TRUNCATE Customer must fail while any row is under legal hold.
+  assert.match(
+    sql,
+    /CREATE TRIGGER "Customer_legal_hold_no_truncate"\s+BEFORE TRUNCATE ON "Customer"\s+FOR EACH STATEMENT EXECUTE FUNCTION "customer_legal_hold_guard"\(\);/,
+  );
+  assert.match(sql, /EXISTS \(SELECT 1 FROM "Customer" WHERE "legalHold"\)/);
+  assert.match(sql, /Customer rows under legal hold cannot be truncated/);
 });
 
-test("export is Ed25519-signed; any edit or a different key fails verification", async () => {
+test("export is Ed25519-signed; default verification trusts only the app key", async () => {
   const { db } = createAuditStore();
   await seedLifecycle(db);
   await sealAuditChain({}, { db });
+  const appKey = "1f".repeat(32);
+  const otherKey = "2e".repeat(32);
   const env = {
     NODE_ENV: "production",
-    AUDIT_EXPORT_SIGNING_KEY: "1f".repeat(32),
+    AUDIT_EXPORT_SIGNING_KEY: appKey,
   } as NodeJS.ProcessEnv;
   const exported = await exportAuditTrail(
     { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
@@ -489,25 +579,120 @@ test("export is Ed25519-signed; any edit or a different key fails verification",
   assert.equal(exported.signature.mode, "configured");
   // Counsel receives a JSON file: verification must survive serialization.
   const received = JSON.parse(JSON.stringify(exported, null, 2));
-  assert.equal(verifyAuditExportSignature(received), true);
+  // No pin: the app's configured key is the trust anchor.
+  assert.equal(
+    withAuditSigningKey(appKey, () => verifyAuditExportSignature(received)),
+    true,
+  );
   assert.equal(verifyAuditExportSignature(received, exported.signature.publicKey), true);
 
   const tampered = structuredClone(received);
   tampered.events[3].eventType = "ESCROW_REFUNDED";
-  assert.equal(verifyAuditExportSignature(tampered), false);
+  assert.equal(
+    withAuditSigningKey(appKey, () => verifyAuditExportSignature(tampered)),
+    false,
+  );
 
   const dropped = structuredClone(received);
   dropped.events.splice(1, 1);
   dropped.eventCount = 3;
-  assert.equal(verifyAuditExportSignature(dropped), false);
+  assert.equal(
+    withAuditSigningKey(appKey, () => verifyAuditExportSignature(dropped)),
+    false,
+  );
+
+  // A file signed by any other key is rejected by default, even if the file
+  // carries its own valid public key. An explicit pin accepts it.
+  const otherSigned = await exportAuditTrail(
+    { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
+    {
+      db,
+      env: { NODE_ENV: "production", AUDIT_EXPORT_SIGNING_KEY: otherKey } as NodeJS.ProcessEnv,
+    },
+  );
+  assert.notEqual(otherSigned.signature.publicKey, exported.signature.publicKey);
+  assert.equal(
+    withAuditSigningKey(appKey, () => verifyAuditExportSignature(otherSigned)),
+    false,
+  );
+  assert.equal(verifyAuditExportSignature(otherSigned, otherSigned.signature.publicKey), true);
+
+  // Claiming the app's public key while carrying another key's signature fails.
+  const forged = structuredClone(otherSigned);
+  forged.signature.publicKey = exported.signature.publicKey;
+  forged.signature.keyId = exported.signature.keyId;
+  assert.equal(
+    withAuditSigningKey(appKey, () => verifyAuditExportSignature(forged)),
+    false,
+  );
 
   const devSigned = await exportAuditTrail(
     { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
     { db, env: { NODE_ENV: "test" } as NodeJS.ProcessEnv },
   );
   assert.equal(devSigned.signature.mode, "development");
-  assert.equal(verifyAuditExportSignature(devSigned), true);
+  assert.equal(
+    withAuditSigningKey(undefined, () => verifyAuditExportSignature(devSigned)),
+    true,
+  );
   assert.equal(verifyAuditExportSignature(devSigned, exported.signature.publicKey), false);
+
+  // Malformed signatures are false, never an exception.
+  const malformedKey = structuredClone(received);
+  malformedKey.signature.publicKey = "not-a-der-public-key";
+  assert.equal(verifyAuditExportSignature(malformedKey, "not-a-der-public-key"), false);
+
+  const malformedValue = structuredClone(received);
+  malformedValue.signature.value = "@@@not-base64@@@";
+  assert.equal(verifyAuditExportSignature(malformedValue, exported.signature.publicKey), false);
+
+  const emptyValue = structuredClone(received);
+  emptyValue.signature.value = "";
+  assert.equal(verifyAuditExportSignature(emptyValue, exported.signature.publicKey), false);
+
+  const wrongAlgorithm = structuredClone(received);
+  wrongAlgorithm.signature.algorithm = "RSA" as "Ed25519";
+  assert.equal(verifyAuditExportSignature(wrongAlgorithm, exported.signature.publicKey), false);
+
+  const missingSignature = { ...received } as Record<string, unknown>;
+  delete missingSignature.signature;
+  assert.equal(verifyAuditExportSignature(missingSignature as unknown as typeof received), false);
+});
+
+test("signing key fails closed outside explicit development/test environments", () => {
+  for (const env of [
+    {},
+    { APP_ENV: "" },
+    { APP_ENV: "production" },
+    { APP_ENV: " Production " },
+    { APP_ENV: "prod" },
+    { NODE_ENV: "production" },
+    { APP_ENV: "", NODE_ENV: "production" },
+    { APP_ENV: "productionn", NODE_ENV: "production" },
+    { APP_ENV: "staging" },
+  ] as NodeJS.ProcessEnv[]) {
+    assert.throws(
+      () => getAuditExportSigningKey(env),
+      /AUDIT_EXPORT_SIGNING_KEY environment variable is required in production/,
+      `expected ${JSON.stringify(env)} to require a configured key`,
+    );
+  }
+
+  for (const env of [
+    { NODE_ENV: "test" },
+    { NODE_ENV: "development" },
+    { APP_ENV: "development" },
+    { APP_ENV: " LOCAL " },
+  ] as NodeJS.ProcessEnv[]) {
+    assert.equal(getAuditExportSigningKey(env).mode, "development", JSON.stringify(env));
+  }
+
+  const configured = getAuditExportSigningKey({
+    NODE_ENV: "production",
+    APP_ENV: "production",
+    AUDIT_EXPORT_SIGNING_KEY: "1f".repeat(32),
+  } as NodeJS.ProcessEnv);
+  assert.equal(configured.mode, "configured");
 });
 
 test("export fails closed in production without a signing key and records nothing", async () => {

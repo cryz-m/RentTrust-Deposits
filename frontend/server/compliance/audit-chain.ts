@@ -29,6 +29,7 @@ import {
 } from "node:crypto";
 import { logStructured, REDACTED_VALUE, scrubSensitive } from "../observability/logger.ts";
 import { recordComplianceAudit, type ComplianceAuditActorRole } from "./audit.ts";
+import { isProductionEnvironment } from "./screening.ts";
 
 export const AUDIT_CHAIN_GENESIS_HASH = "0".repeat(64);
 export const AUDIT_CHAIN_CONTENT_VERSION = 1;
@@ -367,6 +368,15 @@ const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "he
 const DEV_SIGNING_SEED = createHash("sha256")
   .update("renttrust-dev-audit-export-signing-key")
   .digest();
+// The fixed dev key is only for an explicitly local/test environment. Any
+// other value, including a typo or an empty/unknown APP_ENV, fails closed.
+const DEV_SIGNING_ENV_NAMES = new Set(["development", "dev", "test", "testing", "local"]);
+
+function isDevelopmentSigningEnvironment(env: NodeJS.ProcessEnv): boolean {
+  if (isProductionEnvironment(env)) return false;
+  const environment = (env.APP_ENV?.trim() || env.NODE_ENV?.trim() || "").toLowerCase();
+  return DEV_SIGNING_ENV_NAMES.has(environment);
+}
 
 export interface AuditExportSigningKey {
   privateKey: KeyObject;
@@ -377,8 +387,10 @@ export interface AuditExportSigningKey {
 
 /**
  * Loads the export signing key: a 32-byte Ed25519 seed as 64 hex characters
- * (`openssl rand -hex 32`). Outside production a fixed, publicly known dev key
- * is used and the signature says so; production refuses to sign without a key.
+ * (`openssl rand -hex 32`). The fixed, publicly known dev key is only used in
+ * an explicit development/test environment; production and any unrecognized
+ * environment refuse to sign without a configured key, so a typo in APP_ENV
+ * cannot silently select a public key.
  */
 export function getAuditExportSigningKey(
   env: NodeJS.ProcessEnv = process.env,
@@ -392,9 +404,9 @@ export function getAuditExportSigningKey(
       `${AUDIT_EXPORT_SIGNING_KEY_ENV} must be 64 hex characters (32-byte Ed25519 seed).`,
     );
   }
-  if (!configured && env.NODE_ENV === "production") {
+  if (!configured && !isDevelopmentSigningEnvironment(env)) {
     throw new Error(
-      `${AUDIT_EXPORT_SIGNING_KEY_ENV} environment variable is required in production.`,
+      `${AUDIT_EXPORT_SIGNING_KEY_ENV} environment variable is required in production and in any environment that is not explicitly development/test.`,
     );
   }
   const seed = configured ? Buffer.from(raw!, "hex") : DEV_SIGNING_SEED;
@@ -423,25 +435,39 @@ export interface AuditExportSignature {
   value: string;
 }
 
-/** Verifies an export against the public key it carries (or a pinned one). */
+/**
+ * Verifies an export. By default the embedded key must match the app's own
+ * configured signing key, so an attacker cannot forge a file with a key of
+ * their own. An explicit pin is still accepted for external verifiers and for
+ * exports signed by a different instance. Malformed signatures return false.
+ */
 export function verifyAuditExportSignature(
   exported: AuditExport,
   pinnedPublicKeySpki?: string,
 ): boolean {
-  const { signature, ...unsigned } = exported;
-  if (signature?.algorithm !== "Ed25519") return false;
-  if (pinnedPublicKeySpki && pinnedPublicKeySpki !== signature.publicKey) return false;
-  const publicKey = createPublicKey({
-    key: Buffer.from(signature.publicKey, "base64"),
-    format: "der",
-    type: "spki",
-  });
-  return verify(
-    null,
-    Buffer.from(canonicalJson(unsigned), "utf8"),
-    publicKey,
-    Buffer.from(signature.value, "base64"),
-  );
+  try {
+    const signature = exported?.signature;
+    if (!signature || signature.algorithm !== "Ed25519") return false;
+    if (typeof signature.publicKey !== "string" || !signature.publicKey) return false;
+    if (typeof signature.value !== "string" || !signature.value) return false;
+    const expectedPublicKey = pinnedPublicKeySpki ?? getAuditExportSigningKey().publicKeySpki;
+    if (expectedPublicKey !== signature.publicKey) return false;
+    const unsigned: Record<string, unknown> = { ...exported };
+    delete unsigned.signature;
+    const publicKey = createPublicKey({
+      key: Buffer.from(expectedPublicKey, "base64"),
+      format: "der",
+      type: "spki",
+    });
+    return verify(
+      null,
+      Buffer.from(canonicalJson(unsigned), "utf8"),
+      publicKey,
+      Buffer.from(signature.value, "base64"),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface AuditExport {
@@ -461,8 +487,9 @@ export interface AuditExport {
 
 /**
  * Builds the counsel export. The chain is verified first so the export states
- * whether the trail was intact when it was produced, and the export itself is
- * recorded as an audit event.
+ * whether the trail was intact when it was produced, and the exported rows are
+ * limited to the verified head and ordered by chain sequence, so the signed
+ * file cannot contain a link the signed verification did not cover.
  */
 export async function exportAuditTrail(
   input: {
@@ -486,10 +513,12 @@ export async function exportAuditTrail(
   const verification = await verifyAuditChain({ db });
   const rows = await db.auditEvent.findMany({
     where: {
+      // Only sealed links the verification actually covered are exportable.
+      sequence: { not: null, lte: verification.headSequence },
       ...(depositRequestId ? { depositRequestId } : {}),
       ...(Object.keys(createdAt).length ? { createdAt } : {}),
     },
-    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    orderBy: { sequence: "asc" },
     take: MAX_EXPORT_EVENTS + 1,
   });
   const truncated = rows.length > MAX_EXPORT_EVENTS;

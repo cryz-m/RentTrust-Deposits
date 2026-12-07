@@ -51,7 +51,8 @@ const PRODUCTION_ENV_NAMES = new Set(["production", "prod", "mainnet"]);
 export function isProductionEnvironment(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  const environment = (env.APP_ENV ?? env.NODE_ENV ?? "").trim().toLowerCase();
+  // An empty or whitespace APP_ENV must not shadow NODE_ENV=production.
+  const environment = (env.APP_ENV?.trim() || env.NODE_ENV?.trim() || "").toLowerCase();
   return PRODUCTION_ENV_NAMES.has(environment);
 }
 

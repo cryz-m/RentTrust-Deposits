@@ -12,6 +12,7 @@ import {
   getEvidenceActor,
   validateEvidenceUploadInput,
   verifyStoredEvidence,
+  type EvidenceConfirmDeps,
   type EvidenceConfirmRow,
 } from "../server/storage/presigned-s3.ts";
 import { createHash } from "node:crypto";
@@ -119,6 +120,28 @@ test("verifyStoredEvidence accepts the exact object and rejects altered or missi
   assert.equal(missing.ok ? null : missing.reason, "OBJECT_NOT_FOUND");
 });
 
+test("verifyStoredEvidence reports auth, server and timeout failures as storage errors", async () => {
+  const record = { storageKey: "deposits/dep_1/test.png", sizeBytes: 5, sha256Hash: "a".repeat(64) };
+  const status = (code: number) => (async () => new Response("", { status: code })) as typeof fetch;
+  for (const code of [401, 403, 429, 500, 503]) {
+    const result = await verifyStoredEvidence(record, { fetchFn: status(code), config: CFG });
+    assert.equal(result.ok ? null : result.reason, "STORAGE_ERROR", `status ${code}`);
+  }
+
+  const abortable = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    })) as typeof fetch;
+  const timedOut = await verifyStoredEvidence(record, { fetchFn: abortable, config: CFG, timeoutMs: 10 });
+  assert.equal(timedOut.ok ? null : timedOut.reason, "STORAGE_ERROR");
+
+  const networkError = (async () => {
+    throw new Error("connection refused");
+  }) as typeof fetch;
+  const failed = await verifyStoredEvidence(record, { fetchFn: networkError, config: CFG });
+  assert.equal(failed.ok ? null : failed.reason, "STORAGE_ERROR");
+});
+
 function createConfirmStore(seed: Partial<EvidenceConfirmRow> = {}) {
   const row: EvidenceConfirmRow = {
     id: "ev_1",
@@ -135,7 +158,7 @@ function createConfirmStore(seed: Partial<EvidenceConfirmRow> = {}) {
   const rows = new Map([[row.id, row]]);
   const audits: Array<Record<string, unknown>> = [];
   // No `delete`: a failed confirmation must never remove the row.
-  const db = {
+  const store = {
     evidenceFile: {
       findUnique: async ({ where }: { where: { id: string } }) => (rows.get(where.id) ? { ...rows.get(where.id)! } : null),
       update: async ({ where, data }: { where: { id: string }; data: Partial<EvidenceConfirmRow> & { verificationFailureReason?: string } }) => {
@@ -143,8 +166,19 @@ function createConfirmStore(seed: Partial<EvidenceConfirmRow> = {}) {
         rows.set(where.id, updated);
         return updated;
       },
+      // Mirrors Prisma's conditional updateMany: 0 rows when already verified.
+      updateMany: async ({ where, data }: { where: { id: string; verifiedAt: null }; data: { verifiedAt: Date } }) => {
+        const existing = rows.get(where.id);
+        if (!existing || existing.verifiedAt !== null) return { count: 0 };
+        rows.set(where.id, { ...existing, ...data });
+        return { count: 1 };
+      },
     },
     auditEvent: { create: async ({ data }: { data: Record<string, unknown> }) => { audits.push(data); return data; } },
+  };
+  const db: NonNullable<EvidenceConfirmDeps["db"]> = {
+    ...store,
+    $transaction: async (fn) => fn(store),
   };
   return { db, rows, audits };
 }
@@ -199,4 +233,45 @@ test("confirmEvidenceUpload only lets the uploader confirm", async () => {
   const result = await confirmEvidenceUpload({ evidenceId: "ev_1", actorId: "host_1", actorRole: "HOST" }, { db: store.db, verify: async () => { throw new Error("must not verify"); } });
   assert.equal(result.status, 403);
   assert.equal((await confirmEvidenceUpload({ evidenceId: "nope", actorId: "guest_1", actorRole: "GUEST" }, { db: store.db })).status, 404);
+});
+
+test("confirmEvidenceUpload records a non-404 storage failure instead of retrying it", async () => {
+  const store = createConfirmStore();
+  const result = await confirmEvidenceUpload(
+    { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+    { db: store.db, verify: async () => ({ ok: false, reason: "STORAGE_ERROR" }), now: () => NOW },
+  );
+
+  assert.deepEqual(result, {
+    status: 422,
+    error: "Stored evidence could not be verified.",
+    reason: "STORAGE_ERROR",
+  });
+  const row = store.rows.get("ev_1") as EvidenceConfirmRow & { verificationFailureReason?: string };
+  assert.equal(row.verificationFailedAt?.toISOString(), NOW.toISOString());
+  assert.equal(row.verificationFailureReason, "STORAGE_ERROR");
+  assert.equal(store.audits.length, 1);
+  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFICATION_FAILED");
+  assert.equal((store.audits[0].metadata as Record<string, unknown>).reason, "STORAGE_ERROR");
+});
+
+test("confirmEvidenceUpload is idempotent for concurrent confirmations", async () => {
+  const store = createConfirmStore();
+  const verify = async () => ({ ok: true as const, actualSha256: "a".repeat(64), actualSize: 5 });
+  const [first, second] = await Promise.all([
+    confirmEvidenceUpload(
+      { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+      { db: store.db, verify, now: () => NOW },
+    ),
+    confirmEvidenceUpload(
+      { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+      { db: store.db, verify, now: () => NOW },
+    ),
+  ]);
+
+  assert.deepEqual(first, { status: 200, evidenceId: "ev_1", verifiedAt: NOW });
+  assert.deepEqual(second, { status: 200, evidenceId: "ev_1", verifiedAt: NOW });
+  assert.equal(store.rows.get("ev_1")?.verifiedAt?.toISOString(), NOW.toISOString());
+  assert.equal(store.audits.length, 1);
+  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFIED");
 });

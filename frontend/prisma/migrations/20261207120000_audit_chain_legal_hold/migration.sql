@@ -98,9 +98,18 @@ CREATE TRIGGER "AuditEvent_no_truncate"
 -- be neither deleted nor erased/anonymized, and its identity columns cannot be
 -- replaced, so saveCustomerIdentity cannot swap the person behind a held
 -- record. Releasing the hold itself and non-identity operational fields
--- (retentionUntil, legalHoldReason, legalHoldSetAt) remain allowed.
+-- (retentionUntil, legalHoldReason, legalHoldSetAt) remain allowed. Truncating
+-- the table is rejected while any held row exists.
 CREATE OR REPLACE FUNCTION "customer_legal_hold_guard"() RETURNS trigger AS $$
 BEGIN
+  IF TG_OP = 'TRUNCATE' THEN
+    IF EXISTS (SELECT 1 FROM "Customer" WHERE "legalHold") THEN
+      RAISE EXCEPTION 'Customer rows under legal hold cannot be truncated'
+        USING ERRCODE = 'integrity_constraint_violation';
+    END IF;
+    RETURN NULL;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     IF OLD."legalHold" THEN
       RAISE EXCEPTION 'Customer % is under legal hold and cannot be deleted', OLD."id"
@@ -136,3 +145,7 @@ $$ LANGUAGE plpgsql;
 CREATE TRIGGER "Customer_legal_hold_guard"
   BEFORE UPDATE OR DELETE ON "Customer"
   FOR EACH ROW EXECUTE FUNCTION "customer_legal_hold_guard"();
+
+CREATE TRIGGER "Customer_legal_hold_no_truncate"
+  BEFORE TRUNCATE ON "Customer"
+  FOR EACH STATEMENT EXECUTE FUNCTION "customer_legal_hold_guard"();
