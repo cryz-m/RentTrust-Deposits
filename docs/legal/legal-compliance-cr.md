@@ -3,7 +3,9 @@
 Internal checklist before enabling Stellar Mainnet and live fiat/USDC deposits in Costa Rica.
 
 ## 1. SUGEF & Financial Regulation (Ley N.º 7786)
-- [ ] Confirm non-custodial / escrow architecture review with local counsel (PSAV / Ley 7786 scope).
+- [ ] Confirm the custody classification with local counsel (PSAV / Ley 7786 scope): on-chain escrow, platform release and dispute keys, and server-side wallet signing. See [ADR 0001](../architecture/decisions/0001-custody-escrow-and-regulatory-classification.md).
+  - Statute text and references: [`ley-10961-psav-fuentes.md`](ley-10961-psav-fuentes.md). Art. 15 quater covers "control, por cualquier medio, de activos virtuales", so the platform-held release and dispute keys must be assessed.
+  - Analysis and questions for counsel: [`psav-regulatory-analysis.md`](psav-regulatory-analysis.md).
 - [ ] Verify SINPE Móvil and card payment processor (on/off-ramp) holds active local registration and AML/KYC controls.
 - [ ] Enforce per-transaction and monthly volume thresholds aligned with Costa Rica compliance tiers.
 
