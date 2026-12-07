@@ -38,17 +38,24 @@ const ONCHAIN_RETRY_MS = 1_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Horizon read for the assertion only. Transport failures and 5xx are retried; a 404 is a real
- * answer (the transaction is not indexed) and fails immediately. Nothing here can turn
- * `successful: false` into a pass.
+ * Horizon read for the assertion only. Transport failures, 5xx and 404 are retried, because Horizon
+ * can take a moment to index a freshly submitted transaction; a 400/403 is a real answer and fails
+ * immediately. A 404 that survives every attempt is returned so `expectOnChain` fails with `not found`.
+ * Nothing here can turn `successful: false` into a pass.
  */
 async function fetchHorizonTransaction(hash: string, label: string): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 0; attempt < ONCHAIN_ATTEMPTS; attempt++) {
     try {
       const res = await fetch(`${getHorizonUrl()}/transactions/${hash}`);
-      if (res.status < 500) return res;
-      lastError = new Error(`${label}: Horizon returned ${res.status} for ${hash}`);
+      if (res.status === 404) {
+        if (attempt === ONCHAIN_ATTEMPTS - 1) return res;
+        lastError = new Error(`${label}: Horizon returned 404 for ${hash} (indexing lag)`);
+      } else if (res.status < 500) {
+        return res;
+      } else {
+        lastError = new Error(`${label}: Horizon returned ${res.status} for ${hash}`);
+      }
     } catch (error) {
       lastError = error;
     }
