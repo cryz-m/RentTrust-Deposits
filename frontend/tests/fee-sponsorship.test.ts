@@ -139,6 +139,95 @@ test("sponsorAccountAndUsdcTrustline is a no-op when the USDC trustline already 
   });
 });
 
+const usdcTrustline = { asset_code: "USDC", asset_issuer: USDC_ISSUER, balance: "0" };
+const targetWith = (nativeBalance: string | undefined, sequence = "5") => ({
+  sequence,
+  balances: [
+    ...(nativeBalance === undefined ? [] : [{ asset_type: "native", balance: nativeBalance }]),
+    usdcTrustline,
+  ],
+});
+
+test("sponsorAccountAndUsdcTrustline tops a drained host up to 1 XLM with one sponsor payment", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async () => { throw new Error("must not sign"); },
+      fetchFn: horizon({ target: targetWith("0.0000000") }, submitted),
+    });
+    assert.equal(res.ready, true);
+    assert.equal(res.sponsored, false);
+    assert.equal(submitted.length, 1, "exactly one top-up payment is submitted");
+    const tx = TransactionBuilder.fromXDR(submitted[0], Networks.TESTNET) as Transaction;
+    assert.equal(tx.source, SPONSOR.publicKey(), "the sponsor pays the payment fee");
+    assert.equal(tx.operations.length, 1);
+    const payment = tx.operations[0] as Operation.Payment;
+    assert.equal(payment.type, "payment");
+    assert.equal(payment.destination, USER.publicKey());
+    assert.equal(payment.asset.isNative(), true);
+    assert.equal(payment.amount, "1.0000000", "the host is refilled to the starting balance");
+    assert.equal(res.txHash, hex(tx.hash()));
+    assert.ok(SPONSOR.verify(Buffer.from(tx.hash()), sig(tx.signatures[0])));
+  });
+});
+
+test("sponsorAccountAndUsdcTrustline leaves a host above the starting balance alone", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async () => { throw new Error("must not sign"); },
+      fetchFn: horizon({ target: targetWith("2.5000000") }, submitted),
+    });
+    assert.deepEqual(res, { ready: true, sponsored: false });
+    assert.equal(submitted.length, 0);
+  });
+});
+
+test("sponsorAccountAndUsdcTrustline tops up only the shortfall", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async () => { throw new Error("must not sign"); },
+      fetchFn: horizon({ target: targetWith("0.4000000") }, submitted),
+    });
+    assert.equal(submitted.length, 1);
+    const payment = (TransactionBuilder.fromXDR(submitted[0], Networks.TESTNET) as Transaction).operations[0] as Operation.Payment;
+    assert.equal(payment.amount, "0.6000000");
+    assert.equal(res.txHash, hex(TransactionBuilder.fromXDR(submitted[0], Networks.TESTNET).hash()));
+  });
+});
+
+test("sponsorAccountAndUsdcTrustline does not top up when the native balance entry is missing", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const submitted: string[] = [];
+    const res = await sponsorAccountAndUsdcTrustline({
+      targetPublicKey: USER.publicKey(),
+      signAsTarget: async () => { throw new Error("must not sign"); },
+      fetchFn: horizon({ target: targetWith(undefined) }, submitted),
+    });
+    assert.deepEqual(res, { ready: true, sponsored: false });
+    assert.equal(submitted.length, 0, "an unknown balance must not spend sponsor funds");
+  });
+});
+
+test("sponsorAccountAndUsdcTrustline refuses a low host without a sponsor instead of returning ready", async () => {
+  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: undefined }, async () => {
+    const submitted: string[] = [];
+    await assert.rejects(
+      () => sponsorAccountAndUsdcTrustline({
+        targetPublicKey: USER.publicKey(),
+        signAsTarget: async () => { throw new Error("must not sign"); },
+        fetchFn: horizon({ target: targetWith("0.0000000") }, submitted),
+      }),
+      (error: unknown) => error instanceof StellarConfigurationError && /STELLAR_SPONSOR_SECRET_KEY/.test(error.message),
+    );
+    assert.equal(submitted.length, 0);
+  });
+});
+
 test("checkSponsorXlmBalance detects low balance and logs a structured warning", async () => {
   await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
     const warn = console.warn;
