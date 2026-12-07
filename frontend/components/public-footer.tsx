@@ -28,12 +28,12 @@ export function PublicFooter() {
               </Link>
             </li>
             <li>
-              <Link href="/mis-solicitudes" className={linkClass}>
+              <Link href="/mis-solicitudes" prefetch={false} className={linkClass}>
                 Mis solicitudes
               </Link>
             </li>
             <li>
-              <Link href="/dashboard" className={linkClass}>
+              <Link href="/dashboard" prefetch={false} className={linkClass}>
                 Panel de anfitrión
               </Link>
             </li>

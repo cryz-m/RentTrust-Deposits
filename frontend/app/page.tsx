@@ -79,6 +79,7 @@ export default async function HomePage({
                 </a>
                 <Link
                   href="/login?role=HOST&next=/dashboard"
+                  prefetch={false}
                   className="inline-flex min-h-[48px] items-center rounded-xl border border-slate-300 bg-white px-6 text-sm font-semibold text-slate-900 transition hover:bg-slate-100"
                 >
                   Soy anfitrión
@@ -155,6 +156,7 @@ export default async function HomePage({
             </div>
             <Link
               href="/login?role=HOST&next=/dashboard"
+              prefetch={false}
               className="inline-flex min-h-[48px] items-center justify-center rounded-xl bg-slate-900 px-6 text-sm font-semibold text-white transition hover:bg-slate-800"
             >
               Ir al panel de anfitrión

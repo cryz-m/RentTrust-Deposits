@@ -34,6 +34,7 @@ export async function PublicHeader() {
         </Link>
         <Link
           href={account.href}
+          prefetch={false}
           className="rounded-lg bg-slate-900 px-3.5 py-2 font-semibold whitespace-nowrap text-white transition hover:bg-slate-800"
         >
           {account.label}
