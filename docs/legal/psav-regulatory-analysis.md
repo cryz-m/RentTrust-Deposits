@@ -1,5 +1,7 @@
 # PSAV Regulatory Analysis (Ley N.° 10961 / SUGEF)
 
+> **Plain-language / "For Dummies" summary (including all 6 counsel questions):** [English](../guides/how-renttrust-works-en.md#part-3-costa-rica-law--regulation-ley-10961--psav--sugef--for-dummies) · [Español](../guides/como-funciona-renttrust-es.md#parte-3-regulación-en-costa-rica-ley-10961--psav--sugef--para-dummies)
+
 - Status: Draft for counsel review. **Not legal advice.**
 - Date: 2026-12-06
 - Scope: Costa Rica pilot, before Stellar Mainnet and live deposits.

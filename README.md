@@ -6,6 +6,7 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
 
 - `frontend/` — Next.js App Router application, Prisma schema and migrations, server domain services (`server/`), API routes (`app/api/`), and `node:test` unit/E2E suite (`tests/`).
 - `docs/` — Documentation by topic (index: [docs/README.md](docs/README.md)):
+  - `docs/guides/` — Plain-language ("for dummies") guides in English and Spanish explaining all architecture, keys, payments, and regulatory decisions.
   - `docs/architecture/` — Escrow roles and architecture decision records (ADRs).
   - `docs/payments/` — Card/SINPE/USDC funding rails and settlement flow.
   - `docs/legal/` — Costa Rica legal consent and compliance notes.

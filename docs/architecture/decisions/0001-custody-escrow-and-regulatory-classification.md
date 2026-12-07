@@ -1,5 +1,7 @@
 # ADR 0001: Escrow provider, platform keys and custody classification
 
+> **Plain-language / "For Dummies" guides:** [English](../../guides/how-renttrust-works-en.md) · [Español](../../guides/como-funciona-renttrust-es.md)
+
 - Status: Accepted for the escrow provider (D1), platform keys (D2) and custody wording (D3a). Proposed for the Mainnet signing model (D3b), pending counsel review.
 - Date: 2026-12-06
 - Scope: Costa Rica pilot, Stellar Testnet. Required before Mainnet.
@@ -11,6 +13,14 @@ RentTrust holds security deposits for short-term rentals. Three questions decide
 1. Who provides the escrow logic: Trustless Work or our own Soroban contract?
 2. Which keys does the platform hold, and what can they do?
 3. Can we call the product "non-custodial" when wallets are Privy server wallets?
+
+### Quick answers (Plain English / Resumen en Español)
+
+| # | Plain-English answer | Respuesta en español simple | Detail |
+| --- | --- | --- | --- |
+| **1** | **Use Trustless Work** (existing audited digital safe). Do **not** build our own Soroban contract — too slow, expensive, and one bug risks real funds. | **Usar Trustless Work** (caja fuerte digital ya probada). **No** construir contrato propio en Soroban — es caro, lento y un bug pone fondos en riesgo. | [D1](#d1-use-trustless-work-do-not-write-our-own-soroban-escrow) |
+| **2** | RentTrust holds **4 backend keys**: Release signer (returns deposit), Dispute resolver (splits disputed deposit), Sponsor (pays Stellar fees, cannot touch deposits), and Privy wallet app secret (master key that can currently sign as any user). | RentTrust guarda **4 llaves en servidor**: Release signer (devuelve depósito), Dispute resolver (reparte si hay disputa), Sponsor (paga comisiones de red, no toca fondos) y Wallet app secret (llave maestra que hoy puede firmar por cualquier usuario). | [D2](#d2-platform-keys-three-escrow-roles-plus-the-wallet-app-secret) |
+| **3** | **NO — do not call it "non-custodial" today.** Our backend signs for users via Privy server wallets, so regulators may treat us as controlling funds. Before Mainnet, move to user-authorized signing (Option B) with counsel sign-off. | **NO — hoy no podemos llamarlo "no custodial".** Nuestro servidor firma por los usuarios con billeteras Privy de servidor, así que un regulador puede ver control de fondos. Antes de Mainnet, pasar a firma autorizada por el usuario (Opción B) con aval legal. | [D3](#d3-wallet-custody) |
 
 ## Decision
 
