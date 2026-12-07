@@ -2,6 +2,33 @@ import { Account, Asset, FeeBumpTransaction, Keypair, Networks, Operation, Trans
 
 export type FetchLike = typeof fetch;
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Backoff used for idempotent reads when `fetch` itself rejects (DNS, connect timeout, reset). */
+const NETWORK_RETRY_DELAYS_MS: readonly number[] = [500, 1_000];
+
+export type FetchRetryOptions = {
+  /** Delay before each retry, in order. Defaults to 500ms then 1s (three attempts total). */
+  retryDelaysMs?: readonly number[];
+};
+
+/**
+ * GET-style fetch with network-level retries. Only a rejected `fetchFn` (connection refused,
+ * connect timeout, socket reset) is retried; every HTTP response is returned untouched so each
+ * caller keeps its own status policy and a 4xx/5xx is never masked as a transport error.
+ */
+export async function fetchWithRetry(fetchFn: FetchLike, url: string, init?: RequestInit, options: FetchRetryOptions = {}): Promise<Response> {
+  const delays = options.retryDelaysMs ?? NETWORK_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await fetchFn(url, init);
+    } catch (error) {
+      if (attempt >= delays.length) throw error;
+      await sleep(delays[attempt]);
+    }
+  }
+}
+
 const DEFAULT_HORIZON_URL = "https://horizon-testnet.stellar.org";
 const DEFAULT_USDC_ISSUER = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
 
@@ -95,8 +122,8 @@ export function buildSponsoredOnboardingXdr(input: {
 
 export type HorizonAccount = { sequence: string; balances: Array<{ asset_type?: string; asset_code?: string; asset_issuer?: string; balance?: string }> };
 
-export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike = fetch): Promise<HorizonAccount | null> {
-  const res = await fetchFn(`${getHorizonUrl()}/accounts/${publicKey}`);
+export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike = fetch, retry: FetchRetryOptions = {}): Promise<HorizonAccount | null> {
+  const res = await fetchWithRetry(fetchFn, `${getHorizonUrl()}/accounts/${publicKey}`, undefined, retry);
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`Horizon account lookup failed (${res.status}).`);
   return (await res.json()) as HorizonAccount;
@@ -104,16 +131,16 @@ export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike =
 
 const HORIZON_TX_ATTEMPTS = 5;
 const HORIZON_TX_RETRY_MS = 1_000;
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Confirms a submitted transaction on Horizon. Fails closed unless Horizon reports
  * `successful: true`; a hash that Trustless Work returned is not proof that the envelope succeeded.
- * Horizon can lag the submit response, so 404s are polled briefly.
+ * Horizon can lag the submit response, so 404s are polled briefly. Network failures are retried by
+ * `fetchWithRetry`, but an explicit `successful: false` is final.
  */
-export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: FetchLike = fetch): Promise<void> {
+export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: FetchLike = fetch, retry: FetchRetryOptions = {}): Promise<void> {
   for (let attempt = 0; attempt < HORIZON_TX_ATTEMPTS; attempt++) {
-    const res = await fetchFn(`${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`);
+    const res = await fetchWithRetry(fetchFn, `${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`, undefined, retry);
     if (res.ok) {
       const payload = (await res.json()) as { successful?: unknown };
       if (payload.successful === true) return;
@@ -125,6 +152,12 @@ export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: F
   throw new Error(`Transaction ${txHash} was not found on Horizon after ${HORIZON_TX_ATTEMPTS} attempts.`);
 }
 
+/**
+ * Submits a signed envelope to Horizon. Deliberately not retried on a network error: a lost
+ * response may mean the transaction was already accepted, and resubmitting can turn a successful
+ * payment into a duplicate or a `tx_bad_seq` failure. Callers that need certainty must look the
+ * hash up (see `verifyHorizonTransactionSuccess`) instead of blindly re-POSTing.
+ */
 export async function submitToHorizon(signedXdr: string, fetchFn: FetchLike = fetch): Promise<{ hash: string }> {
   const res = await fetchFn(`${getHorizonUrl()}/transactions`, {
     method: "POST",
