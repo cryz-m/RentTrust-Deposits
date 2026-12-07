@@ -166,7 +166,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       {isProtected && !detail && (
         <div className="space-y-3">
           <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para ver y gestionar tu depósito.</p>
-          <OtpLoginCard defaultRole="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
+          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
         </div>
       )}
 
@@ -181,7 +181,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
       {deposit.status === "CLAIM_PROPOSED" && !detail && (
         <div className="space-y-3">
           <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para revisar el reclamo y responder.</p>
-          <OtpLoginCard defaultRole="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
+          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
         </div>
       )}
 
