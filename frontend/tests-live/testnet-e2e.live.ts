@@ -19,6 +19,7 @@ import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
 import { Keypair, getHorizonUrl, getNetworkPassphrase, getUsdcAsset, loadHorizonAccount, submitToHorizon } from "../server/stellar/transactions.ts";
 import { DeterministicTestnetWalletProvider, ensureUserEmbeddedWallet, signUserTransactionXdr } from "../server/wallet/embedded-wallet.ts";
 import { createE2EDeps } from "../tests/helpers/e2e-harness.ts";
+import { completeOnboarding } from "../tests/helpers/onboarding-fixtures.ts";
 
 const REQUIRED_ENV = [
   "TRUSTLESS_WORK_API_KEY",
@@ -67,6 +68,8 @@ function createLiveDeps() {
       transitionStatus: base.deps.transitionStatus,
       ensureWallet: (userId: string, email: string) => ensureUserEmbeddedWallet(userId, email, { ...walletDeps, onboarding: "required" }),
       signXdr: (userId: string, xdr: string) => signUserTransactionXdr(userId, xdr, walletDeps),
+      listActiveHolds: async () => [],
+      isComplianceKillSwitchEnabled: () => false,
     },
   };
 }
@@ -81,7 +84,7 @@ async function setupFundedDeposit(reviewWindowHours = 48) {
   const { store, deps } = createLiveDeps();
   await store.user.create({ data: { id: "host_1", email: "host@renttrust.test", role: "HOST" } });
   await store.user.create({ data: { id: "guest_1", email: "guest@renttrust.test", role: "GUEST" } });
-  await store.property.create({ data: { id: "prop_1", hostId: "host_1", name: "Testnet Villa", reviewWindowHours, currency: "USDC", isActive: true } });
+  await store.property.create({ data: { id: "prop_1", hostId: "host_1", name: "Testnet Villa", reviewWindowHours, currency: "USDC", isActive: true, ...completeOnboarding() } });
   const checkInAt = new Date(Date.now() + 86_400_000);
   const checkoutAt = new Date(Date.now() + 4 * 86_400_000);
   const deposit = await createDepositLink("host_1", { propertyId: "prop_1", guestEmail: "guest@renttrust.test", guestName: "Ana", amount: AMOUNT, checkInAt, checkoutAt }, { db: store });
@@ -107,7 +110,15 @@ test("Testnet scenario 1: fund -> host approves -> 100% release", { skip, timeou
 test("Testnet scenario 2: expired review window -> cron auto-release", { skip, timeout: 300_000 }, async () => {
   const { store, deps, depositId } = await setupFundedDeposit();
   await store.depositRequest.update({ where: { id: depositId }, data: { reviewDeadlineAt: new Date(Date.now() - 60_000) } });
-  const result = await runAutoReleaseCron({ now: new Date() }, { db: store, releaseDeposit: (input) => approveAndReleaseDeposit(input, deps) });
+  const result = await runAutoReleaseCron(
+    { now: new Date() },
+    {
+      db: store,
+      releaseDeposit: (input) => approveAndReleaseDeposit(input, deps),
+      compliance: { listActiveHolds: async () => [] },
+      isComplianceKillSwitchEnabled: () => false,
+    },
+  );
   assert.deepEqual(result.errors, []);
   const escrow = (await store.depositRequest.findUnique({ where: { id: depositId }, include: { escrowRecord: true } })) as { escrowRecord: { releaseTxHash: string } };
   await expectOnChain(escrow.escrowRecord.releaseTxHash, "auto-release");
