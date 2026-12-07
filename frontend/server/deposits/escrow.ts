@@ -8,6 +8,7 @@ import { TrustlessWorkApiError } from "../../lib/trustless-work.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { DepositHoldError } from "../compliance/holds.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
+import { PaymentRailConfigurationError } from "../payments/rail-provider.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
 import { StellarConfigurationError } from "../stellar/sponsor.ts";
 import { getUsdcAsset } from "../stellar/transactions.ts";
@@ -31,6 +32,7 @@ export function getEscrowErrorStatus(error: unknown): { status: number; message:
   if (error instanceof DepositHoldError) return { status: error.status, message: error.message };
   if (error instanceof InvalidDepositTransitionError) return { status: 409, message: error.message };
   if (error instanceof StellarConfigurationError) return { status: 503, message: error.message };
+  if (error instanceof PaymentRailConfigurationError) return { status: 503, message: error.message };
   if (error instanceof TrustlessWorkApiError) return { status: error.status >= 400 && error.status < 500 ? error.status : 500, message: error.message };
   return { status: 500, message: error instanceof Error ? error.message : "Internal server error." };
 }

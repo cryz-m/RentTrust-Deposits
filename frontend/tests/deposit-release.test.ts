@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
-import { EscrowServiceError } from "../server/deposits/escrow.ts";
+import { EscrowServiceError, getEscrowErrorStatus } from "../server/deposits/escrow.ts";
 import { approveAndReleaseDeposit, type ReleaseDepositDeps } from "../server/deposits/release.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
@@ -81,4 +81,23 @@ test("approveAndReleaseDeposit rejects non-owner HOST with 403 and invalid state
 
   const noEscrow = createHarness("CHECKED_IN", false);
   await assert.rejects(() => approveAndReleaseDeposit({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, noEscrow.deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 409);
+});
+
+test("approveAndReleaseDeposit: production without a live rail fails with 503 before any escrow transaction", async () => {
+  const { deps, auditEvents, tw, payouts } = createHarness("CHECKED_IN");
+  delete (deps as { paymentRail?: unknown }).paymentRail;
+  const previous = process.env.APP_ENV;
+  process.env.APP_ENV = "production";
+  try {
+    await assert.rejects(
+      () => approveAndReleaseDeposit({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deps),
+      (error: unknown) => getEscrowErrorStatus(error).status === 503 && /payment rail/i.test((error as Error).message),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.APP_ENV;
+    else process.env.APP_ENV = previous;
+  }
+  assert.equal(tw.sent.length, 0);
+  assert.equal(payouts.length, 0);
+  assert.equal(auditEvents.length, 0);
 });

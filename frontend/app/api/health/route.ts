@@ -4,5 +4,6 @@ import { getHealthStatus } from "@/server/health";
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  return NextResponse.json(getHealthStatus(), { status: 200 });
+  const health = getHealthStatus();
+  return NextResponse.json(health, { status: health.status === "ok" ? 200 : 503 });
 }
