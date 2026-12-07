@@ -1,13 +1,14 @@
 # Documentation
 
-Organized by topic. Start with the ADRs if you need to know why something is built the way it is.
+Organized by topic. New to the project or want every architecture and legal decision explained without jargon? Start with the **Plain-Language Guides** ([English](guides/how-renttrust-works-en.md) · [Español](guides/como-funciona-renttrust-es.md)).
 
 | Folder | Contents |
 | --- | --- |
+| [guides/](guides/) | Plain-language ("for dummies") guides in **English** and **Spanish** explaining all decisions, keys, payments, and Costa Rica regulation. |
 | [architecture/](architecture/) | Escrow roles and how transactions are signed. |
 | [architecture/decisions/](architecture/decisions/) | Architecture decision records (ADRs). |
 | [payments/](payments/) | Funding rails (card, SINPE, USDC) and fee policies. |
-| [legal/](legal/) | Costa Rica compliance checklist. Needs counsel sign-off. |
+| [legal/](legal/) | Costa Rica compliance checklist and PSAV / Ley 10961 analysis. Needs counsel sign-off. |
 | [operations/](operations/) | Runbooks, such as the live Testnet E2E run. |
 | [research/](research/) | Background research. |
 
