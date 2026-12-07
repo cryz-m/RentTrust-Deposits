@@ -9,6 +9,7 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
   - `docs/escrow-roles.md` — Escrow roles and milestone responsibilities.
   - `docs/payment-rails.md` — Card/SINPE/USDC funding rails and settlement flow.
   - `docs/legal-compliance-cr.md` — Costa Rica legal consent and compliance notes.
+  - `docs/compliance-controls.md` — Holds, sanctions screening, dual control and compliance kill switch.
 
 ## Local Setup
 

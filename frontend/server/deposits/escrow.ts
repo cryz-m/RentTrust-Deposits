@@ -1,5 +1,6 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { TrustlessWorkApiError } from "../../lib/trustless-work.ts";
+import { DepositHoldError } from "../compliance/holds.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
 import { StellarConfigurationError } from "../stellar/sponsor.ts";
@@ -21,6 +22,7 @@ export class EscrowServiceError extends Error {
 
 export function getEscrowErrorStatus(error: unknown): { status: number; message: string } {
   if (error instanceof EscrowServiceError) return { status: error.status, message: error.message };
+  if (error instanceof DepositHoldError) return { status: error.status, message: error.message };
   if (error instanceof InvalidDepositTransitionError) return { status: 409, message: error.message };
   if (error instanceof StellarConfigurationError) return { status: 503, message: error.message };
   if (error instanceof TrustlessWorkApiError) return { status: error.status >= 400 && error.status < 500 ? error.status : 500, message: error.message };

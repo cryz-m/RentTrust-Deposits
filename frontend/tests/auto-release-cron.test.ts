@@ -28,6 +28,9 @@ function createMockDb(rows: MockDeposit[]): NonNullable<AutoReleaseCronDeps["db"
     depositHold: {
       findMany: async () => [],
     },
+    auditEvent: {
+      create: async ({ data }) => data,
+    },
   };
 }
 

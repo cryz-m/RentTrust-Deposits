@@ -2,10 +2,12 @@ import type {
   DepositHoldActorRole,
   DepositHoldCreateData,
   DepositHoldRecord,
+  DepositHoldReleaseStatus,
   DepositHoldStatus,
   DepositHoldStore,
   DepositHoldType,
 } from "../../server/compliance/holds.ts";
+import type { ComplianceAuditEventData } from "../../server/compliance/audit.ts";
 
 let sequence = 0;
 
@@ -19,10 +21,12 @@ export interface SeedDepositHold {
   actorRole?: DepositHoldActorRole | null;
   metadata?: Record<string, unknown> | null;
   placedAt?: Date;
+  releaseStatus?: DepositHoldReleaseStatus;
 }
 
 export function createInMemoryHoldStore(seed: SeedDepositHold[] = []) {
   const holds = new Map<string, DepositHoldRecord>();
+  const audits: ComplianceAuditEventData[] = [];
 
   const add = (data: DepositHoldCreateData & { id?: string }): DepositHoldRecord => {
     const now = new Date();
@@ -39,6 +43,15 @@ export function createInMemoryHoldStore(seed: SeedDepositHold[] = []) {
       releasedAt: null,
       releasedById: null,
       releaseReason: null,
+      releaseStatus: data.releaseStatus ?? "NONE",
+      releaseRequestedById: null,
+      releaseRequestedByRole: null,
+      releaseRequestedAt: null,
+      releaseRequestReason: null,
+      releaseApprovedById: null,
+      releaseApprovedByRole: null,
+      releaseApprovedAt: null,
+      releaseDecisionReason: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -57,6 +70,7 @@ export function createInMemoryHoldStore(seed: SeedDepositHold[] = []) {
       actorRole: hold.actorRole ?? null,
       metadata: hold.metadata ?? null,
       placedAt: hold.placedAt ?? new Date(),
+      releaseStatus: hold.releaseStatus ?? "NONE",
     });
 
   for (const hold of seed) addSeed(hold);
@@ -84,7 +98,13 @@ export function createInMemoryHoldStore(seed: SeedDepositHold[] = []) {
         return { ...updated };
       },
     },
+    auditEvent: {
+      create: async ({ data }) => {
+        audits.push(data);
+        return data;
+      },
+    },
   };
 
-  return { db, holds, addHold: addSeed };
+  return { db, holds, audits, addHold: addSeed };
 }

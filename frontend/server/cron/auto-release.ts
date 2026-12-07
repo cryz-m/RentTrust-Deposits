@@ -1,5 +1,12 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
 import {
+  COMPLIANCE_AUDIT_EVENTS,
+  buildScreeningAuditMetadata,
+  recordComplianceAudit,
+  type ComplianceAuditEventData,
+} from "../compliance/audit.ts";
+import { COMPLIANCE_KILL_SWITCH_MESSAGE, isComplianceKillSwitchEnabled } from "../compliance/controls.ts";
+import {
   listActiveHolds,
   type DepositHoldRecord,
   type DepositHoldStore,
@@ -33,6 +40,7 @@ export interface AutoReleaseCronResult {
   releasedIds: string[];
   skippedIds: string[];
   errors: AutoReleaseError[];
+  paused?: boolean;
 }
 
 export interface AutoReleaseCronDeps {
@@ -55,6 +63,7 @@ export interface AutoReleaseCronDeps {
         orderBy: { placedAt: "asc" | "desc" };
       }): Promise<DepositHoldRecord[]>;
     };
+    auditEvent?: { create(args: { data: ComplianceAuditEventData }): Promise<unknown> };
     $queryRaw?: (query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
   };
   compliance?: {
@@ -64,6 +73,7 @@ export interface AutoReleaseCronDeps {
     ) => Promise<SanctionsScreeningResult>;
   };
   releaseDeposit?: (input: ReleaseDepositInput) => Promise<unknown>;
+  isComplianceKillSwitchEnabled?: () => boolean;
 }
 
 async function tryAdvisoryLock(db: NonNullable<AutoReleaseCronDeps["db"]>): Promise<{ acquired: boolean; lockedByOther: boolean }> {
@@ -92,6 +102,34 @@ export async function runAutoReleaseCron(
 
   try {
     db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<AutoReleaseCronDeps["db"]>);
+    const killSwitchEnabled =
+      deps?.isComplianceKillSwitchEnabled ?? (() => isComplianceKillSwitchEnabled());
+    if (killSwitchEnabled()) {
+      try {
+        await recordComplianceAudit(db, {
+          depositRequestId: null,
+          actorId: null,
+          actorRole: null,
+          eventType: COMPLIANCE_AUDIT_EVENTS.RELEASE_BLOCKED_KILL_SWITCH,
+          metadata: {
+            reason: COMPLIANCE_KILL_SWITCH_MESSAGE,
+            scope: "auto-release-cron",
+          },
+        });
+      } catch (error) {
+        logStructured("warn", "cron_auto_release_audit_failed", {
+          job: "auto-release",
+          reason: "KILL_SWITCH",
+          auditError: error instanceof Error ? error.message : String(error),
+        });
+      }
+      logStructured("warn", "cron_auto_release_paused", {
+        job: "auto-release",
+        reason: "COMPLIANCE_KILL_SWITCH",
+      });
+      return { processed: 0, releasedIds, skippedIds, errors, paused: true };
+    }
+
     const releaseDeposit = deps?.releaseDeposit ?? approveAndReleaseDeposit;
     const listHolds =
       deps?.compliance?.listActiveHolds ??
@@ -124,12 +162,38 @@ export async function runAutoReleaseCron(
         const activeHolds = await listHolds(deposit.id);
         if (activeHolds.length > 0) {
           skippedIds.push(deposit.id);
+          const holdTypes = [...new Set(activeHolds.map((hold) => hold.type))];
+          try {
+            await recordComplianceAudit(db, {
+              depositRequestId: deposit.id,
+              actorId: null,
+              actorRole: null,
+              eventType: COMPLIANCE_AUDIT_EVENTS.RELEASE_BLOCKED_BY_HOLD,
+              metadata: {
+                reason: "Active compliance hold blocks auto-release.",
+                holdIds: activeHolds.map((hold) => hold.id),
+                holdTypes,
+                isAutoRelease: true,
+                actorLabel: "SYSTEM_CRON",
+              },
+            });
+          } catch (auditError) {
+            errors.push({
+              depositId: deposit.id,
+              message: `Compliance audit failed: ${auditError instanceof Error ? auditError.message : String(auditError)}`,
+            });
+            logStructured("warn", "cron_auto_release_audit_failed", {
+              job: "auto-release",
+              depositId: deposit.id,
+              reason: "ACTIVE_HOLD",
+            });
+          }
           logStructured("warn", "cron_auto_release_skipped", {
             job: "auto-release",
             depositId: deposit.id,
             reason: "ACTIVE_HOLD",
             holdIds: activeHolds.map((hold) => hold.id),
-            holdTypes: [...new Set(activeHolds.map((hold) => hold.type))],
+            holdTypes,
           });
           continue;
         }
@@ -139,11 +203,57 @@ export async function runAutoReleaseCron(
           screening = await screenDeposit({ depositRequestId: deposit.id });
         } catch (error) {
           skippedIds.push(deposit.id);
+          try {
+            await recordComplianceAudit(db, {
+              depositRequestId: deposit.id,
+              actorId: null,
+              actorRole: null,
+              eventType: COMPLIANCE_AUDIT_EVENTS.SCREENING_EVALUATED,
+              metadata: buildScreeningAuditMetadata(
+                {
+                  status: "ERROR",
+                  provider: "exception",
+                  reason: "Screening provider call failed; release blocked.",
+                },
+                { actorLabel: "SYSTEM_CRON", decision: "BLOCK" },
+              ),
+            });
+          } catch (auditError) {
+            errors.push({
+              depositId: deposit.id,
+              message: `Compliance audit failed: ${auditError instanceof Error ? auditError.message : String(auditError)}`,
+            });
+          }
           logStructured("warn", "cron_auto_release_skipped", {
             job: "auto-release",
             depositId: deposit.id,
             reason: "SCREENING_ERROR",
             screeningError: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+
+        try {
+          await recordComplianceAudit(db, {
+            depositRequestId: deposit.id,
+            actorId: null,
+            actorRole: null,
+            eventType: COMPLIANCE_AUDIT_EVENTS.SCREENING_EVALUATED,
+            metadata: buildScreeningAuditMetadata(screening, {
+              actorLabel: "SYSTEM_CRON",
+              decision: screening.status === "CLEAR" ? "ALLOW" : "BLOCK",
+            }),
+          });
+        } catch (auditError) {
+          skippedIds.push(deposit.id);
+          errors.push({
+            depositId: deposit.id,
+            message: `Compliance audit failed: ${auditError instanceof Error ? auditError.message : String(auditError)}`,
+          });
+          logStructured("warn", "cron_auto_release_audit_failed", {
+            job: "auto-release",
+            depositId: deposit.id,
+            reason: "SCREENING",
           });
           continue;
         }

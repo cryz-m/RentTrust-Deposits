@@ -62,6 +62,12 @@ enum DepositHoldStatus {
   RELEASED
 }
 
+enum DepositHoldReleaseStatus {
+  NONE
+  PENDING
+  APPROVED
+}
+
 enum ClaimDisputeStatus {
   PROPOSED
   ACCEPTED_BY_GUEST
@@ -291,13 +297,25 @@ model DepositHold {
   releasedAt       DateTime?
   releasedById     String?
   releaseReason    String?
-  createdAt        DateTime          @default(now())
-  updatedAt        DateTime          @updatedAt
+  // Dual-control workflow: a pending request plus a distinct approver are
+  // required before a hold can be released.
+  releaseStatus          DepositHoldReleaseStatus @default(NONE)
+  releaseRequestedById   String?
+  releaseRequestedByRole UserRole?
+  releaseRequestedAt     DateTime?
+  releaseRequestReason   String?
+  releaseApprovedById    String?
+  releaseApprovedByRole  UserRole?
+  releaseApprovedAt      DateTime?
+  releaseDecisionReason  String?
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
 
   depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
 
   @@index([depositRequestId, status])
   @@index([status])
+  @@index([releaseStatus])
 }
 
 model AuditEvent {
