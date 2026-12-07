@@ -73,3 +73,15 @@ test("updateHostProperty and deactivateHostProperty enforce ownership", async ()
   assert.equal(deactivated.isActive, false);
   assert.equal((await listHostProperties("host_1", deps)).length, 0);
 });
+
+test("hosts opt properties into the public catalog; other updates leave visibility untouched", async () => {
+  const { rows, deps } = createHarness();
+  const created = await createHostProperty("host_1", { name: "Casa", type: "AIRBNB" }, deps);
+  await updateHostProperty("host_1", created.id, { name: "Casa 2" }, deps);
+  assert.equal(rows[0].isPublic, undefined);
+  await updateHostProperty("host_1", created.id, { isPublic: true }, deps);
+  assert.equal(rows[0].isPublic, true);
+  await assert.rejects(() => updateHostProperty("host_1", created.id, { isPublic: "yes" }, deps), (e: unknown) => e instanceof PropertyServiceError && e.status === 400);
+  await assert.rejects(() => updateHostProperty("host_2", created.id, { isPublic: false }, deps), (e: unknown) => e instanceof PropertyServiceError && e.status === 403);
+  assert.equal(rows[0].isPublic, true);
+});

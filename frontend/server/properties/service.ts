@@ -7,14 +7,14 @@ export interface PropertyMetadata { summary?: string; photoUrl?: string; covered
 export interface PropertyRecord {
   id: string; hostId: string; name: string; type: PropertyType; description: string | null; address: string | null;
   countryCode: string; currency: string; defaultDepositAmount: unknown; reviewWindowHours: number;
-  arrivalEvidenceWindowHours: number; isActive: boolean; createdAt?: Date | string; updatedAt?: Date | string;
+  arrivalEvidenceWindowHours: number; isActive: boolean; isPublic?: boolean; createdAt?: Date | string; updatedAt?: Date | string;
 }
 export interface PropertyDto extends Omit<PropertyRecord, "defaultDepositAmount"> { defaultDepositAmount: number | null; metadata: PropertyMetadata; }
 export interface CreatePropertyInput {
   name?: unknown; type?: unknown; description?: string | null; metadata?: PropertyMetadata; address?: string | null;
   countryCode?: string; currency?: unknown; defaultDepositAmount?: unknown; reviewWindowHours?: unknown; arrivalEvidenceWindowHours?: unknown;
 }
-export interface UpdatePropertyInput extends CreatePropertyInput { isActive?: boolean; }
+export interface UpdatePropertyInput extends CreatePropertyInput { isActive?: boolean; isPublic?: unknown; }
 export interface PropertyDeps { db?: { property: {
   findMany(args: { where: { hostId: string; isActive: boolean }; orderBy: { createdAt: "desc" } }): Promise<PropertyRecord[]>;
   findUnique(args: { where: { id: string } }): Promise<PropertyRecord | null>;
@@ -138,6 +138,10 @@ export async function updateHostProperty(hostId: string, propertyId: string, inp
   if (input.metadata !== undefined) data.description = serializePropertyDescription(input.metadata);
   else if (input.description !== undefined) data.description = serializePropertyDescription(input.description);
   if (input.address !== undefined) data.address = typeof input.address === "string" ? input.address.trim() || null : null;
+  if (input.isPublic !== undefined) {
+    if (typeof input.isPublic !== "boolean") throw new PropertyServiceError("isPublic must be a boolean.", 400);
+    data.isPublic = input.isPublic;
+  }
   if (typeof input.countryCode === "string" && input.countryCode.trim()) data.countryCode = input.countryCode.trim().toUpperCase();
   if (typeof input.isActive === "boolean") data.isActive = input.isActive;
   return toDto(await db.property.update({ where: { id: propertyId }, data }));

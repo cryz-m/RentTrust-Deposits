@@ -182,8 +182,8 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
 
       {!isPostOnboarding && step === 2 && (
         <div className="space-y-3">
-          <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para proteger tu depósito</p>
-          <OtpLoginCard defaultRole="GUEST" nextPath={`/d/${slug}`} onAuthenticated={(user) => { setAuthUser(user); setStep(3); }} />
+          <p className="text-center text-sm font-medium text-slate-700">Te enviamos un código a tu correo para proteger tu depósito</p>
+          <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} initialEmail={guestEmail} autoSendOtp onAuthenticated={(user) => { setAuthUser(user); setStep(3); }} />
         </div>
       )}
 

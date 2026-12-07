@@ -81,3 +81,16 @@ test("sendTransactionalNotification delivers via Resend API and logs SENT or FAI
     process.env.EMAIL_PROVIDER_API_KEY = prevKey;
   }
 });
+
+test("deposit emails link to the shareable /d/ guest page", async () => {
+  const { renderNotificationEmail } = await import("../server/notifications/templates.ts");
+  for (const template of ["DEPOSIT_FUNDED", "ARRIVAL_WINDOW_OPEN", "CLAIM_PROPOSED", "DISPUTE_RESOLVED", "DEPOSIT_RELEASED"] as const) {
+    for (const locale of ["es", "en"] as const) {
+      const mail = renderNotificationEmail({ template, locale, data: { depositSlug: "casa-sol-abc123" } });
+      assert.match(mail.html, /\/d\/casa-sol-abc123"/, `${template}/${locale}`);
+      assert.doesNotMatch(mail.html, /\/deposit\//, `${template}/${locale}`);
+    }
+  }
+  const noSlug = renderNotificationEmail({ template: "DEPOSIT_FUNDED", data: {} });
+  assert.match(noSlug.html, /\/dashboard"/);
+});

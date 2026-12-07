@@ -1,9 +1,10 @@
 "use client";
 
+import { PROPERTY_TYPE_LABELS } from "@/lib/property-ui";
 import { useEffect, useState, type FormEvent } from "react";
 import type { PropertyCurrency, PropertyDto, PropertyType } from "@/server/properties/service";
 
-const TYPE_LABELS: Record<PropertyType, string> = { HOTEL: "Hotel", AIRBNB: "Airbnb", VACATION_RENTAL: "Alquiler vacacional", OTHER: "Otro" };
+const TYPE_LABELS: Record<PropertyType, string> = PROPERTY_TYPE_LABELS as Record<PropertyType, string>;
 const TYPE_WINDOWS: Record<Exclude<PropertyType, "OTHER">, number> = { HOTEL: 12, AIRBNB: 48, VACATION_RENTAL: 24 };
 const CONCEPT_OPTIONS = ["Daños", "Minibar", "Llaves", "Limpieza extrema"] as const;
 const INPUT_CLASS = "mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
@@ -22,6 +23,9 @@ export function PropertiesManager() {
   const [concepts, setConcepts] = useState<string[]>(["Daños", "Llaves"]);
   const [photoUrl, setPhotoUrl] = useState("");
   const [masterPhotoUrl, setMasterPhotoUrl] = useState("");
+  const [address, setAddress] = useState("");
+  const [summary, setSummary] = useState("");
+  const [isPublic, setIsPublic] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -42,6 +46,7 @@ export function PropertiesManager() {
     setSubmitting(true);
     setError(null);
     const metadata = {
+      ...(summary.trim() ? { summary: summary.trim() } : {}),
       ...(photoUrl.trim() ? { photoUrl: photoUrl.trim() } : {}),
       ...(concepts.length > 0 ? { coveredConcepts: concepts } : {}),
       ...(masterPhotoUrl.trim() ? { masterItemPhotos: [masterPhotoUrl.trim()] } : {}),
@@ -50,11 +55,14 @@ export function PropertiesManager() {
       const res = await fetch("/api/properties", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, type, currency, defaultDepositAmount: depositAmount.trim() === "" ? null : Number(depositAmount), reviewWindowHours, metadata }),
+        body: JSON.stringify({ name, type, currency, address, defaultDepositAmount: depositAmount.trim() === "" ? null : Number(depositAmount), reviewWindowHours, metadata }),
       });
       const data = (await res.json()) as { property?: PropertyDto; error?: string };
       if (!res.ok || !data.property) return setError(data.error ?? "No pudimos crear la propiedad.");
-      setProperties((prev) => [data.property!, ...prev]);
+      const created = isPublic ? await setPublic(data.property.id, true) : data.property;
+      setProperties((prev) => [created ?? data.property!, ...prev]);
+      setAddress("");
+      setSummary("");
       setName("");
       setDepositAmount("");
       setPhotoUrl("");
@@ -63,6 +71,29 @@ export function PropertiesManager() {
       setError("Error de conexión al guardar la propiedad.");
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function setPublic(id: string, value: boolean): Promise<PropertyDto | null> {
+    const res = await fetch(`/api/properties/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ isPublic: value }) });
+    const data = (await res.json().catch(() => ({}))) as { property?: PropertyDto; error?: string };
+    if (!res.ok || !data.property) {
+      setError(data.error ?? "No pudimos actualizar la visibilidad en el catálogo.");
+      return null;
+    }
+    return data.property;
+  }
+
+  async function handleTogglePublic(property: PropertyDto) {
+    setBusyId(property.id);
+    setError(null);
+    try {
+      const updated = await setPublic(property.id, !property.isPublic);
+      if (updated) setProperties((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch {
+      setError("Error de conexión al actualizar la propiedad.");
+    } finally {
+      setBusyId(null);
     }
   }
 
@@ -132,6 +163,18 @@ export function PropertiesManager() {
             </div>
           </div>
           <label className="block text-sm font-medium text-slate-700">
+            Zona o dirección (opcional)
+            <input type="text" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Ej. Tamarindo, Guanacaste" className={INPUT_CLASS} />
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
+            Descripción para huéspedes (opcional)
+            <textarea rows={3} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder="Qué hace especial a tu alojamiento" className={`${INPUT_CLASS} py-2.5`} />
+          </label>
+          <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-sm text-slate-700">
+            <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600" />
+            <span>Publicar en el catálogo para que huéspedes puedan enviarte solicitudes</span>
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
             URL de foto principal (opcional)
             <input type="url" value={photoUrl} onChange={(e) => setPhotoUrl(e.target.value)} placeholder="https://..." className={INPUT_CLASS} />
           </label>
@@ -163,9 +206,17 @@ export function PropertiesManager() {
                     Depósito sugerido: <span className="font-medium text-slate-900 tabular-nums">{property.defaultDepositAmount === null ? "Sin monto fijo" : `${property.currency} ${property.defaultDepositAmount.toLocaleString("es-CR", { maximumFractionDigits: 2 })}`}</span> · Revisión: <span className="font-medium text-slate-900">{property.reviewWindowHours}h</span>
                   </p>
                 </div>
-                <button type="button" onClick={() => handleDeactivate(property.id)} disabled={busyId === property.id} className="min-h-[36px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60">
-                  {busyId === property.id ? "Desactivando..." : "Desactivar"}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  {property.isPublic && (
+                    <a href={`/propiedades/${property.id}`} target="_blank" rel="noreferrer" className="inline-flex min-h-[36px] items-center rounded-xl px-2 text-xs font-medium text-emerald-700 hover:text-emerald-800">Ver en catálogo</a>
+                  )}
+                  <button type="button" onClick={() => handleTogglePublic(property)} disabled={busyId === property.id} className={`min-h-[36px] rounded-xl border px-3 text-xs font-medium transition disabled:opacity-60 ${property.isPublic ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100" : "border-slate-200 text-slate-600 hover:bg-slate-50"}`}>
+                    {property.isPublic ? "Publicada · Ocultar" : "Publicar en catálogo"}
+                  </button>
+                  <button type="button" onClick={() => handleDeactivate(property.id)} disabled={busyId === property.id} className="min-h-[36px] rounded-xl border border-slate-200 px-3 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-60">
+                    Desactivar
+                  </button>
+                </div>
               </div>
               {property.metadata.coveredConcepts && property.metadata.coveredConcepts.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
