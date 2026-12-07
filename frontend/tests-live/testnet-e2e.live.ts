@@ -33,9 +33,33 @@ const skip = process.env.RT_TESTNET_E2E !== "1" ? "set RT_TESTNET_E2E=1 to run a
 // Small amounts keep the funder's testnet USDC usable for many runs.
 const AMOUNT = Number(process.env.RT_TESTNET_DEPOSIT_AMOUNT ?? "5");
 
+const ONCHAIN_ATTEMPTS = 3;
+const ONCHAIN_RETRY_MS = 1_000;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Horizon read for the assertion only. Transport failures and 5xx are retried; a 404 is a real
+ * answer (the transaction is not indexed) and fails immediately. Nothing here can turn
+ * `successful: false` into a pass.
+ */
+async function fetchHorizonTransaction(hash: string, label: string): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < ONCHAIN_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(`${getHorizonUrl()}/transactions/${hash}`);
+      if (res.status < 500) return res;
+      lastError = new Error(`${label}: Horizon returned ${res.status} for ${hash}`);
+    } catch (error) {
+      lastError = error;
+    }
+    if (attempt < ONCHAIN_ATTEMPTS - 1) await sleep(ONCHAIN_RETRY_MS * 2 ** attempt);
+  }
+  throw lastError;
+}
+
 async function expectOnChain(hash: string | null | undefined, label: string) {
   assert.match(String(hash), /^[a-f0-9]{64}$/, `${label}: not a transaction hash`);
-  const res = await fetch(`${getHorizonUrl()}/transactions/${hash}`);
+  const res = await fetchHorizonTransaction(String(hash), label);
   assert.equal(res.status, 200, `${label}: ${hash} not found on Horizon`);
   assert.equal(((await res.json()) as { successful?: boolean }).successful, true, `${label}: ${hash} failed on-chain`);
   console.log(JSON.stringify({ event: "testnet_tx", label, hash, explorer: `https://stellar.expert/explorer/testnet/tx/${hash}` }));
@@ -44,6 +68,7 @@ async function expectOnChain(hash: string | null | undefined, label: string) {
 /** Sends testnet USDC from the funder so the guest can fund the escrow. */
 async function sendUsdc(destination: string, amount: number) {
   const funder = Keypair.fromSecret(process.env.RT_TESTNET_USDC_FUNDER_SECRET!.trim());
+  // The account read retries transient network failures; the submit below intentionally does not.
   const account = await loadHorizonAccount(funder.publicKey());
   if (!account) throw new Error("USDC funder account does not exist on testnet.");
   const tx = new TransactionBuilder(new Account(funder.publicKey(), account.sequence), { fee: "1000", networkPassphrase: getNetworkPassphrase() })

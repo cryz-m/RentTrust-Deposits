@@ -132,7 +132,19 @@ export class TrustlessWorkClient {
     const headers = { "Content-Type": "application/json", "x-api-key": this.apiKey, "Idempotency-Key": `rt:${depositId}:${op}` };
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-      const res = await fetchImpl(`${this.apiUrl}${path}`, { method, headers, body: method === "POST" ? JSON.stringify(body) : undefined });
+      let res: Response;
+      try {
+        res = await fetchImpl(`${this.apiUrl}${path}`, { method, headers, body: method === "POST" ? JSON.stringify(body) : undefined });
+      } catch (error) {
+        // Only transport failures land here. Retrying is safe even for POST because every write
+        // carries a deterministic Idempotency-Key, so a replay cannot double-apply the operation.
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt < MAX_RETRIES) {
+          await sleep(retryDelayMs * 2 ** attempt);
+          continue;
+        }
+        throw new TrustlessWorkApiError(`Trustless Work ${op} network error: ${message}`, { status: 503, code: "NETWORK_ERROR", retryable: true });
+      }
       const payload = (await res.json().catch(() => ({}))) as T & { message?: unknown; code?: unknown; status?: unknown };
       if (res.ok && payload.status !== "FAILED") return payload;
       const retryable = res.status === 429 || res.status >= 500;
