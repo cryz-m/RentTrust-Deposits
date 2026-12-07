@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { escalateExpiredClaims, getGuestClaimDeadline, respondToPartialClaim, type ClaimResponseDeps, type EscalateClaimsDeps } from "../server/deposits/claim-response.ts";
+import { TrustlessWorkClient } from "../lib/trustless-work.ts";
+import {
+  escalateExpiredClaims,
+  getGuestClaimDeadline,
+  respondToPartialClaim,
+  type ClaimResponseDeps,
+  type EscalateClaimsDeps,
+} from "../server/deposits/claim-response.ts";
+import type { DepositStatus } from "../lib/deposit-state-machine.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
+import type { HorizonTransactionStatus } from "../server/stellar/transactions.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
 function createHarness() {
@@ -9,7 +18,9 @@ function createHarness() {
   const claim = { id: "cl_1", depositRequestId: "dep_1", claimedAmount: "65.000000", currency: "USDC", reason: "[DAMAGE] Broken lamp", status: "PROPOSED", createdAt: new Date("2026-06-01T12:00:00Z") };
   const escrow = { id: "esc_1", contractId: "C_1", approverAddress: tw.userKey("h_1").publicKey(), serviceProviderAddress: tw.userKey("g_1").publicKey(), disputeResolverAddress: tw.platform.disputeResolver.publicKey(), releaseTxHash: null as string | null } as Record<string, unknown> & { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null };
   const deposit = {
-    id: "dep_1", publicSlug: "villa-azul", currency: "USDC", hostId: "h_1", guestId: "g_1", guestEmail: "guest@test.com", amount: "200.000000", status: "CLAIM_PROPOSED" as const,
+    id: "dep_1", publicSlug: "villa-azul", currency: "USDC", hostId: "h_1", guestId: "g_1", guestEmail: "guest@test.com", amount: "200.000000", status: "CLAIM_PROPOSED" as DepositStatus,
+    escrowOperation: null as string | null, escrowOperationStartedAt: null as Date | null,
+    escrowOperationTxHash: null as string | null, escrowOperationToken: null as string | null,
     host: { id: "h_1", email: "host@test.com", stellarPublicKey: null }, guest: { id: "g_1", email: "guest@test.com", stellarPublicKey: null },
     escrowRecord: escrow, claimsDisputes: [claim],
   };
@@ -17,10 +28,26 @@ function createHarness() {
   const linkedEvidence: string[] = [];
   const payouts: Array<{ amountUsd: number; destinationPublicKey: string }> = [];
   const notifications: Array<{ to: string; template: string }> = [];
+  // Same compare-and-swap contract as Prisma: scalar equality, status.in and token fences.
+  const updateMany = async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+    if (where.id !== deposit.id) return { count: 0 };
+    for (const [key, expected] of Object.entries(where)) {
+      if (key === "id") continue;
+      if (key === "status") {
+        if (!(expected as { in: DepositStatus[] }).in.includes(deposit.status)) return { count: 0 };
+        continue;
+      }
+      const actual = (deposit as Record<string, unknown>)[key] ?? null;
+      const same = expected instanceof Date && actual instanceof Date ? expected.getTime() === actual.getTime() : actual === expected;
+      if (!same) return { count: 0 };
+    }
+    Object.assign(deposit, data);
+    return { count: 1 };
+  };
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
+      depositRequest: { findUnique: async () => deposit as never, updateMany },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async ({ where }) => { linkedEvidence.push(...where.id.in); return { count: where.id.in.length }; } },
@@ -29,10 +56,20 @@ function createHarness() {
     },
     paymentRail: { initiatePayout: async (input) => { payouts.push({ amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey }); return { payoutId: "pay_1", depositRequestId: "dep_1", status: "COMPLETED", mode: "simulated", method: "SINPE", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref_1" }; } },
     notify: (async (input: { to: string; template: string }) => { notifications.push({ to: input.to, template: input.template }); return { sent: true }; }) as unknown as ClaimResponseDeps["notify"],
-    transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return { ...deposit, status: input.toStatus }; },
+    transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); deposit.status = input.toStatus as DepositStatus; return { ...deposit, status: input.toStatus }; },
   };
-  return { deps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications };
+  const escalationDeps = (overrides: Partial<EscalateClaimsDeps> = {}): EscalateClaimsDeps => ({
+    ...deps,
+    db: {
+      depositRequest: { findMany: async () => [deposit as never], updateMany },
+      claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
+    },
+    ...overrides,
+  });
+  return { deps, escalationDeps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications };
 }
+
+const is409 = (error: unknown) => error instanceof EscrowServiceError && error.status === 409;
 
 test("ACCEPT opens the dispute as the guest, resolves with gross distributions signed by the platform resolver", async () => {
   const { deps, tw, claim, escrow, transitions, payouts, notifications } = createHarness();
@@ -60,7 +97,7 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
 });
 
 test("DISPUTE requires a note, links evidence, opens the on-chain dispute and transitions to DISPUTE_OPEN", async () => {
-  const { deps, tw, transitions, linkedEvidence, notifications } = createHarness();
+  const { deps, tw, transitions, linkedEvidence, notifications, deposit } = createHarness();
   await assert.rejects(() => respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "   " }, deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 400);
   const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "It was already cracked", evidenceFileIds: ["ev_1"] }, deps);
   assert.equal(res.claim.status, "DISPUTED");
@@ -68,23 +105,123 @@ test("DISPUTE requires a note, links evidence, opens the on-chain dispute and tr
   assert.deepEqual(tw.sent.map((t) => [t.operation, t.source]), [["startDispute", tw.userKey("g_1").publicKey()]]);
   assert.equal(tw.state.disputed, true);
   assert.deepEqual(transitions[0], { toStatus: "DISPUTE_OPEN", eventType: "CLAIM_DISPUTED_BY_GUEST" });
+  assert.equal(deposit.escrowOperation, null);
+  assert.equal(deposit.escrowOperationToken, null);
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_DISPUTED_BY_GUEST" }]);
 });
 
+test("a retry after the dispute landed on-chain consults Horizon and never resubmits", async () => {
+  const { deps, tw, deposit } = createHarness();
+  const crashing: ClaimResponseDeps = {
+    ...deps,
+    db: {
+      ...deps.db!,
+      claimDispute: { update: async () => { throw new Error("database connection lost"); } },
+    },
+  };
+  await assert.rejects(
+    () => respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "Cracked" }, crashing),
+    /database connection lost/,
+  );
+  // The signed hash was recorded before the submit, so the claim is kept.
+  assert.equal(deposit.escrowOperation, "dispute");
+  const landedHash = deposit.escrowOperationTxHash;
+  assert.match(String(landedHash), /^[a-f0-9]{64}$/);
+
+  const looked: string[] = [];
+  const retry: ClaimResponseDeps = {
+    ...deps,
+    escrowOperation: { txStatus: async (hash: string): Promise<HorizonTransactionStatus> => { looked.push(hash); return "SUCCESS"; } },
+  };
+  await assert.rejects(
+    () => respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "Cracked" }, retry),
+    (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
+  );
+  assert.deepEqual(looked, [landedHash]);
+  assert.equal(tw.sent.filter((t) => t.operation === "startDispute").length, 1);
+  assert.equal(deposit.status, "CLAIM_PROPOSED");
+});
+
+test("a simulated dispute completes under the claim and releases it", async () => {
+  const { deps, tw, deposit, claim } = createHarness();
+  const simulated: ClaimResponseDeps = {
+    ...deps,
+    trustlessWork: new TrustlessWorkClient({ apiKey: "replace-with-test", platformFeePercent: 1 }),
+  };
+  const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "Simulated run" }, simulated);
+  assert.equal(res.claim.status, "DISPUTED");
+  assert.equal(deposit.status, "DISPUTE_OPEN");
+  assert.equal(deposit.escrowOperation, null);
+  assert.equal(claim.status, "DISPUTED");
+  assert.deepEqual(tw.sent, []);
+  // A second attempt sees DISPUTE_OPEN and refuses before any escrow call.
+  await assert.rejects(
+    () => respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "again" }, simulated),
+    is409,
+  );
+  assert.deepEqual(tw.sent, []);
+});
+
+test("a guest dispute and the escalation cron cannot both open the dispute", async () => {
+  const { deps, escalationDeps, tw, deposit, claim } = createHarness();
+  // Pause the winner right before its status write so the loser always races a held claim.
+  let releaseTransition!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseTransition = resolve; });
+  let entered!: () => void;
+  const atTransition = new Promise<void>((resolve) => { entered = resolve; });
+  const transitionStatus = async (input: Parameters<NonNullable<ClaimResponseDeps["transitionStatus"]>>[0]) => {
+    if (input.toStatus === "DISPUTE_OPEN") {
+      entered();
+      await gate;
+    }
+    deposit.status = input.toStatus as DepositStatus;
+    return { ...deposit, status: input.toStatus };
+  };
+  const guestDeps: ClaimResponseDeps = { ...deps, transitionStatus };
+  const cronDeps = escalationDeps({ transitionStatus });
+
+  const guest = respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "DISPUTE", note: "Cracked" }, guestDeps);
+  const cron = escalateExpiredClaims({ now: new Date("2026-06-04T00:00:00Z") }, cronDeps);
+  await atTransition;
+  releaseTransition();
+  const [guestResult, cronResult] = await Promise.allSettled([guest, cron]);
+
+  assert.equal(tw.sent.filter((t) => t.operation === "startDispute").length, 1);
+  assert.equal(deposit.status, "DISPUTE_OPEN");
+  assert.equal(claim.status, "DISPUTED");
+  const guestWon = guestResult.status === "fulfilled";
+  if (guestWon) {
+    assert.equal(cronResult.status, "fulfilled");
+    const escalation = (cronResult as PromiseFulfilledResult<{ escalatedIds: string[]; errors: Array<{ depositId: string; message: string }> }>).value;
+    assert.deepEqual(escalation.escalatedIds, []);
+    assert.equal(escalation.errors.length, 1);
+    assert.match(escalation.errors[0].message, /in progress|taken over|reconciliation/);
+  } else {
+    assert.equal(cronResult.status, "fulfilled");
+    const escalation = (cronResult as PromiseFulfilledResult<{ escalatedIds: string[] }>).value;
+    assert.deepEqual(escalation.escalatedIds, ["dep_1"]);
+    assert.ok(is409((guestResult as PromiseRejectedResult).reason));
+  }
+});
+
 test("escalateExpiredClaims: unanswered claims past the deadline go to mediation, opened by the host", async () => {
-  const { tw, claim, deposit } = createHarness();
+  const { tw, claim, deposit, escalationDeps } = createHarness();
   const transitions: Array<{ toStatus: string; eventType?: string }> = [];
   const notifications: string[] = [];
   let where: unknown;
   const deps: EscalateClaimsDeps = {
-    ...tw.deps,
+    ...escalationDeps({
+      notify: (async (input: { to: string; template: string }) => { notifications.push(`${input.template}:${input.to}`); return { sent: true }; }) as unknown as EscalateClaimsDeps["notify"],
+      transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return {}; },
+    }),
     db: {
-      depositRequest: { findMany: async (args) => { where = args.where; return [deposit as never]; } },
+      depositRequest: {
+        findMany: async (args) => { where = args.where; return [deposit as never]; },
+        updateMany: async ({ data }) => { Object.assign(deposit, data); return { count: 1 }; },
+      },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) as never },
     },
-    notify: (async (input: { to: string; template: string }) => { notifications.push(`${input.template}:${input.to}`); return { sent: true }; }) as unknown as EscalateClaimsDeps["notify"],
-    transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return {}; },
   };
   const now = new Date("2026-06-04T00:00:00Z");
   const res = await escalateExpiredClaims({ now }, deps);
@@ -102,5 +239,24 @@ test("escalateExpiredClaims skips claims already answered", async () => {
   claim.status = "DISPUTED";
   const res = await escalateExpiredClaims({}, { ...tw.deps, db: { depositRequest: { findMany: async () => [deposit as never] }, claimDispute: { update: async () => { throw new Error("must not update"); } } }, transitionStatus: async () => { throw new Error("must not transition"); } });
   assert.deepEqual(res, { escalatedIds: [], errors: [] });
+  assert.deepEqual(tw.sent, []);
+});
+
+test("escalation after a landed dispute requires reconciliation instead of resubmitting", async () => {
+  const { tw, deposit, escalationDeps } = createHarness();
+  // Simulate a crash after submit: the claim row carries the signed hash.
+  deposit.escrowOperation = "dispute";
+  deposit.escrowOperationStartedAt = new Date();
+  deposit.escrowOperationToken = "token_old";
+  deposit.escrowOperationTxHash = "ab".repeat(32);
+  const looked: string[] = [];
+  const deps = escalationDeps({
+    escrowOperation: { txStatus: async (hash: string): Promise<HorizonTransactionStatus> => { looked.push(hash); return "SUCCESS"; } },
+  });
+  const res = await escalateExpiredClaims({}, deps);
+  assert.deepEqual(res.escalatedIds, []);
+  assert.equal(res.errors.length, 1);
+  assert.match(res.errors[0].message, /reconciliation required/);
+  assert.deepEqual(looked, ["ab".repeat(32)]);
   assert.deepEqual(tw.sent, []);
 });

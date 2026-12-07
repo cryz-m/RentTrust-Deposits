@@ -43,7 +43,7 @@ type DepositWithRelations = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null;
   amount: unknown; currency: string; status: DepositStatus;
   stayLengthDays?: number | null; stayReviewStatus?: string | null;
-  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null;
+  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationToken?: string | null;
   host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: EscrowProperty | null;
 };
 
@@ -120,7 +120,7 @@ export async function deployDepositEscrow({ depositRequestId, actorId, actorRole
   );
   if (claim.recoveredTxHash) throw new EscrowServiceError("Escrow deploy landed without a recorded contract; reconciliation required.", 409);
   try {
-    const result = await deployWithClaim({ ...deposit, guest: deposit.guest }, { db, tx, platformAddress, transitionStatus, actorId, actorRole, recordTx: claim.recordTx });
+    const result = await deployWithClaim({ ...deposit, guest: deposit.guest }, { db, tx, platformAddress, transitionStatus, actorId, actorRole, recordTx: claim.recordTx, markSubmitting: claim.markSubmitting });
     await claim.complete();
     return result;
   } catch (error) {
@@ -132,7 +132,9 @@ export async function deployDepositEscrow({ depositRequestId, actorId, actorRole
 async function deployWithClaim(
   deposit: DepositWithRelations & { guest: DepositParty },
   ctx: Pick<Awaited<ReturnType<typeof resolveCtx>>, "db" | "tx" | "platformAddress" | "transitionStatus"> & {
-    actorId: string; actorRole: EscrowActorRole; recordTx: (txHash: string) => Promise<void>;
+    actorId: string; actorRole: EscrowActorRole;
+    recordTx: (txHash: string) => Promise<void>;
+    markSubmitting: () => Promise<void>;
   },
 ) {
   const { db, tx, platformAddress, transitionStatus, actorId, actorRole } = ctx;
@@ -155,7 +157,7 @@ async function deployWithClaim(
     description: `RentTrust security deposit ${deposit.publicSlug}`,
     amount: Number(deposit.amount), roles,
   });
-  const sent = await executeEscrowTx({ depositId: deposit.id, operation: "deployEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.host.id }, onSigned: ctx.recordTx }, tx);
+  const sent = await executeEscrowTx({ depositId: deposit.id, operation: "deployEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.host.id }, onSigned: ctx.recordTx, onSubmit: ctx.markSubmitting }, tx);
   if (!sent.contractId) throw new EscrowServiceError("Trustless Work did not return the deployed contract id.", 502);
 
   const usdc = getUsdcAsset();
@@ -203,7 +205,7 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
       const guestPublicKey = await tx.ensureWallet(deposit.guest.id, deposit.guest.email);
       const amount = Number(deposit.amount);
       const unsigned = await tx.trustlessWork.fundEscrow({ depositId: deposit.id, contractId: escrow.contractId, signer: guestPublicKey, amount });
-      fundTxHash = (await executeEscrowTx({ depositId: deposit.id, operation: "fundEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.guest.id }, onSigned: claim.recordTx }, tx)).txHash;
+      fundTxHash = (await executeEscrowTx({ depositId: deposit.id, operation: "fundEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.guest.id }, onSigned: claim.recordTx, onSubmit: claim.markSubmitting }, tx)).txHash;
     }
     updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { fundTxHash, fundedAmount: deposit.amount, fundedAt: new Date() } });
     updatedDeposit = await transitionStatus({

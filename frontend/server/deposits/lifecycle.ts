@@ -90,7 +90,7 @@ export async function cancelDepositBeforeCheckIn(
     escrowOperationStore(db.depositRequest),
     { deposit, operation: "cancel", allowedStatuses: [observedStatus] },
     deps?.escrowOperation,
-    async (onSigned) => {
+    async (onSigned, onSubmit) => {
       if (fundedEscrow) {
         await assertReleaseAllowed(
           {
@@ -108,7 +108,7 @@ export async function cancelDepositBeforeCheckIn(
         );
         const tx = resolveEscrowTxDeps(deps);
         const rail = deps?.paymentRail ?? getPaymentRailProvider();
-        const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: fundedEscrow }, { paymentMethod, tx, rail, onSigned });
+        const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: fundedEscrow }, { paymentMethod, tx, rail, onSigned, onSubmit });
         approveTxHash = released.approveTxHash;
         releaseTxHash = released.releaseTxHash;
         payout = released.payout;

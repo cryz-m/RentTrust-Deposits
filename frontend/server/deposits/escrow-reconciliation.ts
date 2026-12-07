@@ -14,6 +14,11 @@
  * - CHAIN_SETTLED_DB_OPEN: Trustless Work flags the escrow released/resolved
  *   while the deposit is still open.
  * - FUNDS_LEFT_ON_CHAIN: a settled deposit whose escrow still holds a balance.
+ *
+ * Both queries are paginated. A run is bounded by a row budget, a wall-clock
+ * budget and a small concurrency limit; when a budget stops it early the report
+ * is marked incomplete (`ok: false`, `truncated: true`) and carries a
+ * continuation token. It never reports `ok: true` while rows remain unread.
  */
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
 import type { HorizonTransactionStatus } from "../stellar/transactions.ts";
@@ -29,6 +34,13 @@ const OPEN_STATUSES: DepositStatus[] = [
 ];
 const SETTLED_STATUSES: DepositStatus[] = ["RELEASED", "RESOLVED_SPLIT", "CANCELLED"];
 const BALANCE_TOLERANCE = 0.000001;
+
+/** Rows examined by default before a run stops and asks for a continuation. */
+export const RECONCILIATION_MAX_ROWS = 1_000;
+/** Wall-clock budget for one run: the cron schedule leaves far more room. */
+export const RECONCILIATION_TIME_BUDGET_MS = 30_000;
+/** In-flight `getEscrow`/`txStatus` calls. Findings keep the row order regardless. */
+export const RECONCILIATION_CONCURRENCY = 5;
 
 export type ReconciliationFindingType =
   | "STUCK_OPERATION"
@@ -62,21 +74,36 @@ interface ReconciliationDepositRow {
   escrowRecord: { contractId: string; fundedAmount?: unknown; expectedAmount?: unknown } | null;
 }
 
+interface PageArgs {
+  where: Record<string, unknown>;
+  include: { escrowRecord: true };
+  orderBy: Array<{ updatedAt: "desc" } | { id: "desc" }>;
+  take: number;
+  cursor?: { id: string };
+  skip?: number;
+}
+
 export interface EscrowReconciliationDeps {
   db?: {
     depositRequest: {
-      findMany(args: {
-        where: Record<string, unknown>;
-        include: { escrowRecord: true };
-        orderBy: { updatedAt: "desc" };
-        take: number;
-      }): Promise<ReconciliationDepositRow[]>;
+      findMany(args: PageArgs): Promise<ReconciliationDepositRow[]>;
     };
   };
   trustlessWork?: Pick<EscrowTwClient, "getEscrow">;
   txStatus?: (txHash: string) => Promise<HorizonTransactionStatus>;
   now?: () => Date;
+  /** Page size, clamped to [1, 1000]. Defaults to 200 (the previous cap). */
   limit?: number;
+  /** Total rows both phases may examine. Defaults to RECONCILIATION_MAX_ROWS. */
+  maxRows?: number;
+  /** Total wall-clock budget. Defaults to RECONCILIATION_TIME_BUDGET_MS. */
+  timeBudgetMs?: number;
+  /** Max in-flight chain lookups. Defaults to RECONCILIATION_CONCURRENCY. */
+  concurrency?: number;
+  /** Continuation token from a truncated report (`nextCursor`). */
+  cursor?: string;
+  /** Wall clock used for the time budget (injectable in tests). */
+  clock?: () => number;
 }
 
 export interface EscrowReconciliationReport {
@@ -85,13 +112,68 @@ export interface EscrowReconciliationReport {
   checked: number;
   simulated: number;
   findings: ReconciliationFinding[];
+  /** False when a row/time budget stopped the run before every row was read. */
+  complete: boolean;
+  /** Same signal as `!complete`, spelled out for operators. */
+  truncated: boolean;
+  /** Pass back as `cursor` to continue; null when the run was complete. */
+  nextCursor: string | null;
+  /** Rows whose chain state was looked up (or attempted) in this run. */
+  examined: number;
+  rowBudgetExceeded: boolean;
+  timeBudgetExceeded: boolean;
 }
+
+interface PhaseProgress {
+  /** Last deposit id fully processed by this phase. */
+  after: string | null;
+  /** True once the phase has read every row. */
+  done: boolean;
+}
+
+interface ReconciliationProgress {
+  stuck: PhaseProgress;
+  escrow: PhaseProgress;
+}
+
+const freshPhase = (): PhaseProgress => ({ after: null, done: false });
+const freshProgress = (): ReconciliationProgress => ({ stuck: freshPhase(), escrow: freshPhase() });
+
+function decodeProgress(token: string): ReconciliationProgress {
+  const invalid = () => new Error("Invalid escrow reconciliation cursor.");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(token, "base64url").toString("utf8"));
+  } catch {
+    throw invalid();
+  }
+  if (typeof parsed !== "object" || parsed === null) throw invalid();
+  const phase = (value: unknown): PhaseProgress => {
+    if (typeof value !== "object" || value === null) throw invalid();
+    const candidate = value as Record<string, unknown>;
+    if (typeof candidate.done !== "boolean") throw invalid();
+    if (candidate.after !== null && typeof candidate.after !== "string") throw invalid();
+    return { after: candidate.after, done: candidate.done };
+  };
+  const candidate = parsed as Record<string, unknown>;
+  return { stuck: phase(candidate.stuck), escrow: phase(candidate.escrow) };
+}
+
+const encodeProgress = (progress: ReconciliationProgress): string =>
+  Buffer.from(JSON.stringify(progress), "utf8").toString("base64url");
+
+const clamp = (value: number | undefined, fallback: number, max: number): number =>
+  Math.min(Math.max(Math.trunc(value ?? fallback), 1), max);
 
 const toNumber = (value: unknown): number | null => {
   if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
 };
+
+type EscrowRowResult =
+  | { finding: ReconciliationFinding; checked: boolean; simulated: boolean }
+  | { finding: null; checked: boolean; simulated: boolean };
 
 export async function reconcileEscrows(
   deps: EscrowReconciliationDeps = {},
@@ -107,96 +189,205 @@ export async function reconcileEscrows(
     (async (hash: string) =>
       (await import("../stellar/transactions.ts")).getHorizonTransactionStatus(hash));
   const now = deps.now?.() ?? new Date();
-  const take = Math.min(Math.max(deps.limit ?? 200, 1), 1000);
+  const clock = deps.clock ?? Date.now;
+  const startedAt = clock();
+  const pageSize = clamp(deps.limit, 200, 1_000);
+  const maxRows = clamp(deps.maxRows, RECONCILIATION_MAX_ROWS, 100_000);
+  const timeBudgetMs = clamp(deps.timeBudgetMs, RECONCILIATION_TIME_BUDGET_MS, 600_000);
+  const concurrency = clamp(deps.concurrency, RECONCILIATION_CONCURRENCY, 20);
+  const progress = deps.cursor ? decodeProgress(deps.cursor) : freshProgress();
   const findings: ReconciliationFinding[] = [];
-
-  const stuck = await db.depositRequest.findMany({
-    where: {
-      escrowOperation: { not: null },
-      escrowOperationStartedAt: { lt: new Date(now.getTime() - ESCROW_OPERATION_STALE_MS) },
-    },
-    include: { escrowRecord: true },
-    orderBy: { updatedAt: "desc" },
-    take,
-  });
-  for (const deposit of stuck) {
-    let status: ReconciliationFinding["txStatus"] = null;
-    if (deposit.escrowOperationTxHash) {
-      status = await txStatus(deposit.escrowOperationTxHash).catch(() => "LOOKUP_FAILED" as const);
-    }
-    findings.push({
-      type: "STUCK_OPERATION",
-      depositRequestId: deposit.id,
-      status: deposit.status,
-      contractId: deposit.escrowRecord?.contractId ?? null,
-      operation: deposit.escrowOperation ?? null,
-      txHash: deposit.escrowOperationTxHash ?? null,
-      txStatus: status,
-      detail:
-        status === "SUCCESS"
-          ? "Transaction landed; finish the DB side manually."
-          : "Next attempt will take over the claim.",
-    });
-  }
-
-  const withEscrow = await db.depositRequest.findMany({
-    where: {
-      status: { in: ["PENDING_FUND", ...OPEN_STATUSES, ...SETTLED_STATUSES] },
-      escrowRecord: { isNot: null },
-    },
-    include: { escrowRecord: true },
-    orderBy: { updatedAt: "desc" },
-    take,
-  });
 
   let checked = 0;
   let simulated = 0;
-  for (const deposit of withEscrow) {
-    const escrow = deposit.escrowRecord;
-    if (!escrow) continue;
-    let state;
-    try {
-      state = await tw.getEscrow({ depositId: deposit.id, contractId: escrow.contractId });
-    } catch (error) {
-      findings.push({
-        type: "LOOKUP_FAILED",
-        depositRequestId: deposit.id,
-        status: deposit.status,
-        contractId: escrow.contractId,
-        detail: error instanceof Error ? error.message : String(error),
-      });
-      continue;
-    }
-    checked += 1;
-    // Simulated escrows have no ledger to compare against.
-    if (state.mode === "simulated") {
-      simulated += 1;
-      continue;
-    }
-    const balance = state.balance;
-    const expected =
-      toNumber(escrow.fundedAmount) ?? toNumber(escrow.expectedAmount) ?? toNumber(deposit.amount);
-    const base = {
-      depositRequestId: deposit.id,
-      status: deposit.status,
-      contractId: escrow.contractId,
-      expected,
-      onChainBalance: balance,
-    };
+  let examined = 0;
+  let rowBudgetExceeded = false;
+  let timeBudgetExceeded = false;
 
-    if (deposit.status === "PENDING_FUND") {
-      if (balance !== null && balance > BALANCE_TOLERANCE)
-        findings.push({ type: "FUNDED_ON_CHAIN_DB_PENDING", ...base });
-    } else if (OPEN_STATUSES.includes(deposit.status)) {
-      if (state.flags.released || state.flags.resolved)
-        findings.push({ type: "CHAIN_SETTLED_DB_OPEN", ...base });
-      else if (balance === null) findings.push({ type: "BALANCE_UNKNOWN", ...base });
-      else if (expected !== null && balance + BALANCE_TOLERANCE < expected)
-        findings.push({ type: "BALANCE_SHORTFALL", ...base });
-    } else if (balance !== null && balance > BALANCE_TOLERANCE) {
-      findings.push({ type: "FUNDS_LEFT_ON_CHAIN", ...base });
+  const outOfBudget = (): boolean => {
+    if (examined >= maxRows) {
+      rowBudgetExceeded = true;
+      return true;
     }
+    if (clock() - startedAt >= timeBudgetMs) {
+      timeBudgetExceeded = true;
+      return true;
+    }
+    return false;
+  };
+
+  const fetchPage = (where: Record<string, unknown>, phase: PhaseProgress, take: number) =>
+    db.depositRequest.findMany({
+      where,
+      include: { escrowRecord: true },
+      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      take,
+      ...(phase.after ? { cursor: { id: phase.after }, skip: 1 } : {}),
+    });
+
+  // Stuck claims first: operators need to know which recorded hashes landed.
+  while (!progress.stuck.done) {
+    if (outOfBudget()) break;
+    const take = Math.min(pageSize, maxRows - examined);
+    const page = await fetchPage(
+      {
+        escrowOperation: { not: null },
+        escrowOperationStartedAt: { lt: new Date(now.getTime() - ESCROW_OPERATION_STALE_MS) },
+      },
+      progress.stuck,
+      take,
+    );
+    if (page.length === 0) {
+      progress.stuck.done = true;
+      break;
+    }
+
+    let processed = 0;
+    for (let offset = 0; offset < page.length; offset += concurrency) {
+      if (offset > 0 && outOfBudget()) break;
+      const chunk = page.slice(offset, offset + concurrency);
+      const statuses = await Promise.all(
+        chunk.map(async (deposit) => {
+          if (!deposit.escrowOperationTxHash) return null;
+          return txStatus(deposit.escrowOperationTxHash).catch(
+            () => "LOOKUP_FAILED" as const,
+          );
+        }),
+      );
+      chunk.forEach((deposit, index) => {
+        const status = statuses[index];
+        findings.push({
+          type: "STUCK_OPERATION",
+          depositRequestId: deposit.id,
+          status: deposit.status,
+          contractId: deposit.escrowRecord?.contractId ?? null,
+          operation: deposit.escrowOperation ?? null,
+          txHash: deposit.escrowOperationTxHash ?? null,
+          txStatus: status,
+          detail:
+            status === "SUCCESS"
+              ? "Transaction landed; finish the DB side manually."
+              : "Next attempt will take over the claim.",
+        });
+      });
+      examined += chunk.length;
+      processed += chunk.length;
+      progress.stuck.after = chunk[chunk.length - 1].id;
+    }
+    if (processed < page.length) break;
+    if (page.length < take) progress.stuck.done = true;
   }
 
-  return { ok: findings.length === 0, checkedAt: now.toISOString(), checked, simulated, findings };
+  const escrowWhere = {
+    status: { in: ["PENDING_FUND", ...OPEN_STATUSES, ...SETTLED_STATUSES] },
+    escrowRecord: { isNot: null },
+  };
+
+  while (!progress.escrow.done) {
+    if (outOfBudget()) break;
+    const take = Math.min(pageSize, maxRows - examined);
+    const page = await fetchPage(escrowWhere, progress.escrow, take);
+    if (page.length === 0) {
+      progress.escrow.done = true;
+      break;
+    }
+
+    let processed = 0;
+    for (let offset = 0; offset < page.length; offset += concurrency) {
+      if (offset > 0 && outOfBudget()) break;
+      const chunk = page.slice(offset, offset + concurrency);
+      // Results stay in row order even though the chain lookups finish out of order.
+      const results = await Promise.all(
+        chunk.map(async (deposit): Promise<EscrowRowResult> => {
+          const escrow = deposit.escrowRecord;
+          if (!escrow) return { finding: null, checked: false, simulated: false };
+          let state;
+          try {
+            state = await tw.getEscrow({ depositId: deposit.id, contractId: escrow.contractId });
+          } catch (error) {
+            return {
+              finding: {
+                type: "LOOKUP_FAILED",
+                depositRequestId: deposit.id,
+                status: deposit.status,
+                contractId: escrow.contractId,
+                detail: error instanceof Error ? error.message : String(error),
+              },
+              checked: false,
+              simulated: false,
+            };
+          }
+          // Simulated escrows have no ledger to compare against.
+          if (state.mode === "simulated") {
+            return { finding: null, checked: true, simulated: true };
+          }
+          const balance = state.balance;
+          const expected =
+            toNumber(escrow.fundedAmount) ??
+            toNumber(escrow.expectedAmount) ??
+            toNumber(deposit.amount);
+          const base = {
+            depositRequestId: deposit.id,
+            status: deposit.status,
+            contractId: escrow.contractId,
+            expected,
+            onChainBalance: balance,
+          };
+          if (deposit.status === "PENDING_FUND") {
+            return {
+              finding:
+                balance !== null && balance > BALANCE_TOLERANCE
+                  ? { type: "FUNDED_ON_CHAIN_DB_PENDING", ...base }
+                  : null,
+              checked: true,
+              simulated: false,
+            };
+          }
+          if (OPEN_STATUSES.includes(deposit.status)) {
+            const finding = state.flags.released || state.flags.resolved
+              ? { type: "CHAIN_SETTLED_DB_OPEN" as const, ...base }
+              : balance === null
+                ? { type: "BALANCE_UNKNOWN" as const, ...base }
+                : expected !== null && balance + BALANCE_TOLERANCE < expected
+                  ? { type: "BALANCE_SHORTFALL" as const, ...base }
+                  : null;
+            return { finding, checked: true, simulated: false };
+          }
+          return {
+            finding:
+              balance !== null && balance > BALANCE_TOLERANCE
+                ? { type: "FUNDS_LEFT_ON_CHAIN", ...base }
+                : null,
+            checked: true,
+            simulated: false,
+          };
+        }),
+      );
+      for (const result of results) {
+        if (result.finding) findings.push(result.finding);
+        if (result.checked) checked += 1;
+        if (result.simulated) simulated += 1;
+      }
+      examined += chunk.length;
+      processed += chunk.length;
+      progress.escrow.after = chunk[chunk.length - 1].id;
+    }
+    if (processed < page.length) break;
+    if (page.length < take) progress.escrow.done = true;
+  }
+
+  const complete = progress.stuck.done && progress.escrow.done;
+  return {
+    ok: findings.length === 0 && complete,
+    checkedAt: now.toISOString(),
+    checked,
+    simulated,
+    findings,
+    complete,
+    truncated: !complete,
+    nextCursor: complete ? null : encodeProgress(progress),
+    examined,
+    rowBudgetExceeded,
+    timeBudgetExceeded,
+  };
 }

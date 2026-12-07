@@ -17,10 +17,13 @@ function isAuthorized(request: Request): boolean {
 
 async function handleReconciliation(request: Request) {
   if (!isAuthorized(request)) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  const rawLimit = Number(new URL(request.url).searchParams.get("limit"));
+  const url = new URL(request.url);
+  const rawLimit = Number(url.searchParams.get("limit"));
+  const cursor = url.searchParams.get("cursor")?.trim() || undefined;
   try {
     const report = await reconcileEscrows({
       limit: Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : undefined,
+      cursor,
     });
     logStructured(
       report.ok ? "info" : "error",
@@ -28,10 +31,16 @@ async function handleReconciliation(request: Request) {
       {
         checked: report.checked,
         simulated: report.simulated,
+        examined: report.examined,
+        complete: report.complete,
+        truncated: report.truncated,
+        nextCursor: report.nextCursor,
+        timeBudgetExceeded: report.timeBudgetExceeded,
+        rowBudgetExceeded: report.rowBudgetExceeded,
         findings: report.findings,
       },
     );
-    // Findings mean DB and chain disagree: answer 500 so cron monitoring alerts.
+    // Findings or an incomplete scan mean DB and chain may disagree: answer 500 so cron monitoring alerts.
     return NextResponse.json(report, { status: report.ok ? 200 : 500 });
   } catch (error) {
     logStructured("error", "escrow_reconciliation.failed", { error });

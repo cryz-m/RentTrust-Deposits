@@ -486,6 +486,127 @@ test("the claim re-checks status atomically against a stale read", async () => {
   assert.equal(rows.get("dep_1")!.escrowOperation, null);
 });
 
+test("a failure before the network submit releases the claim immediately", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  // The signed hash is recorded, then the sponsor/fee-bump step fails: nothing can land.
+  const sponsorDown = {
+    ...deps,
+    wrapFeeBump: async () => {
+      throw new Error("STELLAR_SPONSOR_SECRET_KEY is not configured");
+    },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, sponsorDown),
+    /SPONSOR/,
+  );
+  assert.equal(sentOps("fundEscrow"), 0);
+  assert.equal(row().escrowOperation, null);
+  assert.equal(row().escrowOperationToken, null);
+  assert.equal(row().escrowOperationTxHash, null);
+
+  // The claim is free: the retry needs no stale window and submits exactly once.
+  await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  assert.equal(row().status, "FUNDED");
+  assert.equal(sentOps("fundEscrow"), 1);
+});
+
+test("an unknown submit outcome keeps the claim and blocks an immediate retry", async () => {
+  const { deps, depositId, row, sentOps } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+  // The submit call throws and Horizon cannot confirm the hash: the outcome is unknown.
+  const losingResponse = Object.create(deps.trustlessWork) as typeof deps.trustlessWork;
+  losingResponse.sendTransaction = async () => {
+    throw new Error("socket hang up");
+  };
+  const unknown = {
+    ...deps,
+    trustlessWork: losingResponse,
+    verifyTx: async () => {
+      throw new Error("Horizon: transaction not found");
+    },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, unknown),
+    /socket hang up/,
+  );
+  assert.equal(sentOps("fundEscrow"), 0);
+  assert.equal(row().escrowOperation, "fundEscrow");
+  assert.match(String(row().escrowOperationTxHash), /^[a-f0-9]{64}$/);
+
+  // Without Horizon saying it failed, a retry must not resubmit during the stale window.
+  const notYet = {
+    ...deps,
+    escrowOperation: { txStatus: async (): Promise<HorizonTransactionStatus> => "NOT_FOUND" },
+  };
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, notYet),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 0);
+});
+
+test("a stale claim cannot clear or overwrite a newer claim", async () => {
+  const row: Record<string, unknown> = {
+    id: "dep_1",
+    status: "FUNDED",
+    escrowOperation: null,
+    escrowOperationStartedAt: null,
+    escrowOperationTxHash: null,
+    escrowOperationToken: null,
+  };
+  const db = {
+    depositRequest: {
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        for (const [key, expected] of Object.entries(where)) {
+          if (key === "id") continue;
+          if (key === "status") {
+            if (!(expected as { in: string[] }).in.includes(String(row.status))) return { count: 0 };
+            continue;
+          }
+          const actual = row[key] ?? null;
+          const same = expected instanceof Date && actual instanceof Date ? expected.getTime() === actual.getTime() : actual === expected;
+          if (!same) return { count: 0 };
+        }
+        Object.assign(row, data);
+        return { count: 1 };
+      },
+    },
+  };
+  const t0 = new Date("2026-12-07T12:00:00.000Z");
+  const input = { deposit: { id: "dep_1" }, operation: "release" as const, allowedStatuses: ["FUNDED" as const] };
+  const first = await claimEscrowOperation(db, input, { now: () => t0, txStatus: async () => "NOT_FOUND" });
+  const firstToken = row.escrowOperationToken;
+  assert.equal(typeof firstToken, "string");
+
+  // A later attempt takes the claim over once the stale window has passed.
+  const later = new Date(t0.getTime() + ESCROW_OPERATION_STALE_MS + 1);
+  const second = await claimEscrowOperation(
+    db,
+    { ...input, deposit: { ...row } as { id: string } },
+    { now: () => later, txStatus: async () => "NOT_FOUND" },
+  );
+  const secondToken = row.escrowOperationToken;
+  assert.equal(typeof secondToken, "string");
+  assert.notEqual(secondToken, firstToken);
+
+  // The stale attempt cannot write its hash, clear the claim or release it.
+  await assert.rejects(() => first.recordTx("aa".repeat(32)), /taken over/);
+  assert.equal(row.escrowOperationTxHash, null);
+  await first.complete();
+  await first.abandon();
+  assert.equal(row.escrowOperation, "release");
+  assert.equal(row.escrowOperationToken, secondToken);
+  assert.equal(second.recoveredTxHash, null);
+
+  // The current claim still owns the row.
+  await second.recordTx("bb".repeat(32));
+  assert.equal(row.escrowOperationTxHash, "bb".repeat(32));
+  await second.complete();
+  assert.equal(row.escrowOperation, null);
+  assert.equal(row.escrowOperationToken, null);
+});
+
 test("reconciliation reports every DB/chain disagreement and stays quiet when they agree", async () => {
   const { reconcileEscrows } = await import("../server/deposits/escrow-reconciliation.ts");
   const now = new Date("2026-12-07T12:00:00.000Z");

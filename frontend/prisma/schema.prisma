@@ -275,6 +275,8 @@ model DepositRequest {
   escrowOperation          String?
   escrowOperationStartedAt DateTime?
   escrowOperationTxHash    String?
+  // Opaque per-claim fence: a taken-over attempt cannot clear or overwrite it.
+  escrowOperationToken     String?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 

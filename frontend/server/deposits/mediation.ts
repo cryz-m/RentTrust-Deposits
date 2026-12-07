@@ -22,7 +22,7 @@ type ClaimData = { id: string; claimedAmount: unknown; reason: string; status: s
 type DepositData = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; currency: string; status: DepositStatus;
   property?: { id: string; name: string } | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
-  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null;
+  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationToken?: string | null;
   evidenceFiles?: Array<{ id: string; stage: string; originalFilename: string | null; notes: string | null }>; claimsDisputes: ClaimData[];
 };
 
@@ -101,11 +101,11 @@ export async function resolveDisputeSplit(
     escrowOperationStore(db.depositRequest),
     { deposit, operation: "mediation", allowedStatuses: ["CLAIM_PROPOSED", "DISPUTE_OPEN"] },
     deps?.escrowOperation,
-    async (onSigned) => {
+    async (onSigned, onSubmit) => {
       // The host proposed the claim; if the guest never disputed it on-chain, the host opens the dispute.
       const split = await resolveEscrowSplit({
         depositId: deposit.id, contractId: escrow.contractId, depositGross: Number(deposit.amount), hostGross: hostAmount,
-        host: deposit.host, guest, alreadyDisputed: deposit.status === "DISPUTE_OPEN", opener: deposit.host, onSigned,
+        host: deposit.host, guest, alreadyDisputed: deposit.status === "DISPUTE_OPEN", opener: deposit.host, onSigned, onSubmit,
       }, tx);
       const releaseTxHash = split.resolveTxHash;
 

@@ -23,6 +23,8 @@ export async function resolveEscrowSplit(
     opener: Party;
     /** Records each signed hash before submission (escrow-operation.ts). */
     onSigned?: (txHash: string) => Promise<void>;
+    /** Marks the point where an envelope may reach the network (escrow-operation.ts). */
+    onSubmit?: () => Promise<void>;
   },
   tx: ResolvedEscrowTxDeps,
 ) {
@@ -31,7 +33,7 @@ export async function resolveEscrowSplit(
   if (!input.alreadyDisputed) {
     const openerAddress = await tx.ensureWallet(input.opener.id, input.opener.email);
     const disputed = await tw.startDispute({ depositId: input.depositId, contractId: input.contractId, signer: openerAddress });
-    disputeTxHash = (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: disputed, signer: { kind: "user", userId: input.opener.id }, onSigned: input.onSigned }, tx)).txHash;
+    disputeTxHash = (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: disputed, signer: { kind: "user", userId: input.opener.id }, onSigned: input.onSigned, onSubmit: input.onSubmit }, tx)).txHash;
   }
 
   const state = await tw.getEscrow({ depositId: input.depositId, contractId: input.contractId });
@@ -51,7 +53,7 @@ export async function resolveEscrowSplit(
   ].filter((d) => d.amount > 0);
 
   const resolved = await tw.resolveDispute({ depositId: input.depositId, contractId: input.contractId, disputeResolver: tx.platformPublicKey("disputeResolver"), distributions });
-  const { txHash: resolveTxHash } = await executeEscrowTx({ depositId: input.depositId, operation: "resolveDispute", tx: resolved, signer: { kind: "platform", role: "disputeResolver" }, onSigned: input.onSigned }, tx);
+  const { txHash: resolveTxHash } = await executeEscrowTx({ depositId: input.depositId, operation: "resolveDispute", tx: resolved, signer: { kind: "platform", role: "disputeResolver" }, onSigned: input.onSigned, onSubmit: input.onSubmit }, tx);
 
   return {
     disputeTxHash,
