@@ -69,7 +69,7 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
     const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
     calls.push({ path: u.pathname, body });
     if (u.pathname === "/helper/get-escrow-by-contract-ids") {
-      return Response.json([{ contractId: u.searchParams.get("contractIds"), balance: state.balance, flags: { disputed: state.disputed } }]);
+      return Response.json([{ contractId: u.searchParams.get("contractIds[]"), balance: state.balance, flags: { disputed: state.disputed } }]);
     }
     if (u.pathname === "/helper/send-transaction") {
       const env = TransactionBuilder.fromXDR(String(body.signedXdr), Networks.TESTNET);

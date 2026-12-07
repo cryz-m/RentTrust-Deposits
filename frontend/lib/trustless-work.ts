@@ -209,7 +209,9 @@ export class TrustlessWorkClient {
 
   async getEscrow(input: ContractRef): Promise<EscrowState> {
     if (this.isSimulated()) return { mode: "simulated", contractId: input.contractId, balance: null, flags: { disputed: false, released: false, resolved: false } };
-    const payload = await this.request<Record<string, unknown>>(input.depositId, "getEscrow", "GET", `/helper/get-escrow-by-contract-ids?contractIds=${encodeURIComponent(input.contractId)}&validateOnChain=true`);
+    // TW v1 validates this query as an array: `contractIds=C...` fails with "contractIds must be an array".
+    const params = new URLSearchParams({ "contractIds[]": input.contractId, validateOnChain: "true" });
+    const payload = await this.request<Record<string, unknown>>(input.depositId, "getEscrow", "GET", `/helper/get-escrow-by-contract-ids?${params.toString()}`);
     const list = Array.isArray(payload) ? payload : [];
     const escrow = (list.find((e: { contractId?: string }) => e?.contractId === input.contractId) ?? list[0]) as
       | { balance?: unknown; flags?: { disputed?: boolean; released?: boolean; resolved?: boolean } }
