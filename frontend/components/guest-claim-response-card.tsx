@@ -88,9 +88,7 @@ export function GuestClaimResponseCard({
     <section className="space-y-4 rounded-2xl border border-amber-200 bg-white p-5 shadow-sm sm:p-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-semibold tracking-wider text-amber-700 uppercase">
-            Cobro parcial propuesto
-          </p>
+          <p className="text-sm font-semibold text-amber-700">Cobro parcial propuesto</p>
           <h2 className="mt-1 text-base font-bold text-slate-900">
             Tu anfitrión propuso un ajuste en tu depósito
           </h2>

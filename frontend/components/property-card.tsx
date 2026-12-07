@@ -3,36 +3,49 @@ import { formatAutoReturnWindow, formatPublicAmount } from "@/lib/deposit-ui";
 import { propertyTypeLabel } from "@/lib/property-ui";
 import type { PublicPropertyDto } from "@/server/catalog/service";
 
-export function PropertyCard({ property }: { property: PublicPropertyDto }) {
+export function PropertyCard({
+  property,
+  headingLevel = "h2",
+}: {
+  property: PublicPropertyDto;
+  headingLevel?: "h2" | "h3";
+}) {
   const { metadata } = property;
+  const Heading = headingLevel;
   return (
     <Link
       href={`/propiedades/${property.id}`}
-      className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm transition hover:-translate-y-0.5 hover:shadow-md"
+      className="group flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-slate-300 hover:shadow-md"
     >
-      {metadata.photoUrl ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img src={metadata.photoUrl} alt={property.name} className="h-44 w-full object-cover" />
-      ) : (
-        <div className="flex h-44 items-center justify-center bg-gradient-to-br from-emerald-50 to-slate-100 text-3xl font-bold text-emerald-700/40">
-          {property.name.slice(0, 1).toUpperCase()}
-        </div>
-      )}
-      <div className="flex flex-1 flex-col gap-2 p-4">
-        <div className="flex items-start justify-between gap-2">
-          <h2 className="font-semibold text-slate-900 group-hover:text-emerald-700">{property.name}</h2>
-          <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">{propertyTypeLabel(property.type)}</span>
-        </div>
+      <div className="relative">
+        {metadata.photoUrl ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img src={metadata.photoUrl} alt={property.name} className="aspect-[4/3] w-full object-cover" />
+        ) : (
+          <div className="flex aspect-[4/3] items-end bg-emerald-900 p-4">
+            <span className="font-display text-5xl font-bold leading-none text-emerald-300/60">{property.name.slice(0, 1).toUpperCase()}</span>
+          </div>
+        )}
+        <span className="absolute top-3 left-3 rounded-md bg-white/95 px-2 py-0.5 text-xs font-semibold text-slate-800">
+          {propertyTypeLabel(property.type)}
+        </span>
+      </div>
+      <div className="flex flex-1 flex-col gap-1.5 p-4">
+        <Heading className="text-lg font-semibold leading-snug text-slate-900 group-hover:text-emerald-700">{property.name}</Heading>
         {property.address && <p className="text-sm text-slate-500">{property.address}</p>}
         {metadata.summary && <p className="line-clamp-2 text-sm text-slate-600">{metadata.summary}</p>}
-        <div className="mt-auto flex flex-wrap items-center gap-2 pt-2 text-xs">
-          {property.defaultDepositAmount != null && (
-            <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-700 ring-1 ring-emerald-200">
-              Depósito {formatPublicAmount(property.defaultDepositAmount, property.currency)}
-            </span>
-          )}
-          <span className="text-slate-500">{formatAutoReturnWindow(property.reviewWindowHours)}</span>
-        </div>
+        <dl className="mt-auto flex items-end justify-between gap-3 border-t border-dashed border-slate-200 pt-3 text-sm">
+          <div>
+            <dt className="text-xs text-slate-500">Depósito</dt>
+            <dd className="font-display text-base font-bold whitespace-nowrap text-slate-900">
+              {property.defaultDepositAmount != null ? formatPublicAmount(property.defaultDepositAmount, property.currency) : "A definir"}
+            </dd>
+          </div>
+          <div className="max-w-[9rem] text-right">
+            <dt className="sr-only">Devolución</dt>
+            <dd className="text-xs leading-snug text-emerald-700">{formatAutoReturnWindow(property.reviewWindowHours)}</dd>
+          </div>
+        </dl>
       </div>
     </Link>
   );

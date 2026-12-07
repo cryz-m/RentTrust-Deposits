@@ -132,7 +132,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         <div className="space-y-4 p-5 sm:p-6">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <p className="text-xs font-semibold tracking-wider text-emerald-800 uppercase">Depósito de garantía reembolsable</p>
+              <p className="text-sm font-semibold text-emerald-800">Depósito de garantía reembolsable</p>
               <h1 className="mt-1 text-xl font-bold text-slate-900">{propertyLabel}</h1>
               {privateProperty?.address && <p className="text-xs text-slate-600">{privateProperty.address}</p>}
             </div>

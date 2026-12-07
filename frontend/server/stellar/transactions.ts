@@ -4,28 +4,63 @@ export type FetchLike = typeof fetch;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Backoff used for idempotent reads when `fetch` itself rejects (DNS, connect timeout, reset). */
+/** Backoff used for idempotent reads when `fetch` rejects (DNS, connect timeout, reset) or returns 429/5xx. */
 const NETWORK_RETRY_DELAYS_MS: readonly number[] = [500, 1_000];
+
+/** A `Retry-After` hint is capped so a broken or hostile header cannot stall a request. */
+const MAX_RETRY_AFTER_MS = 5_000;
 
 export type FetchRetryOptions = {
   /** Delay before each retry, in order. Defaults to 500ms then 1s (three attempts total). */
   retryDelaysMs?: readonly number[];
+  /** Upper bound applied to a `Retry-After` hint, in ms. Defaults to 5000. */
+  retryAfterCapMs?: number;
+  /** Test seam: replaces the timer used between attempts so tests never sleep real backoff. */
+  sleepFn?: (ms: number) => Promise<void>;
 };
 
+/** Horizon rate-limits with 429 and fails transiently with 5xx; both are safe to retry on a read. */
+const isRetryableStatus = (status: number) => status === 429 || status >= 500;
+
 /**
- * GET-style fetch with network-level retries. Only a rejected `fetchFn` (connection refused,
- * connect timeout, socket reset) is retried; every HTTP response is returned untouched so each
- * caller keeps its own status policy and a 4xx/5xx is never masked as a transport error.
+ * Parses `Retry-After` as whole seconds. Returns `null` for a missing, HTTP-date, or malformed value
+ * so the caller falls back to its own backoff. The result never exceeds `capMs`.
+ */
+function retryAfterDelayMs(header: string | null, capMs: number): number | null {
+  const value = header?.trim();
+  if (!value || !/^\d+$/.test(value)) return null;
+  return Math.min(Number(value) * 1_000, Math.max(capMs, 0));
+}
+
+/** Releases the socket of a response that is abandoned in favor of a retry. */
+async function discardBody(response: Response): Promise<void> {
+  if (!response.body) return;
+  await response.body.cancel().catch(() => {});
+}
+
+/**
+ * GET-style fetch with retries for idempotent reads. A rejected `fetchFn` (connection refused,
+ * connect timeout, socket reset) and a `429`/`5xx` response are retried; any other response is
+ * returned untouched, so each caller keeps its own status policy (404 stays meaningful and a plain
+ * 4xx is never masked as a transport error). Never use it for a POST: see `submitToHorizon`.
  */
 export async function fetchWithRetry(fetchFn: FetchLike, url: string, init?: RequestInit, options: FetchRetryOptions = {}): Promise<Response> {
   const delays = options.retryDelaysMs ?? NETWORK_RETRY_DELAYS_MS;
+  const retryAfterCapMs = options.retryAfterCapMs ?? MAX_RETRY_AFTER_MS;
+  const wait = options.sleepFn ?? sleep;
   for (let attempt = 0; ; attempt++) {
+    let response: Response;
     try {
-      return await fetchFn(url, init);
+      response = await fetchFn(url, init);
     } catch (error) {
       if (attempt >= delays.length) throw error;
-      await sleep(delays[attempt]);
+      await wait(delays[attempt]);
+      continue;
     }
+    if (!isRetryableStatus(response.status) || attempt >= delays.length) return response;
+    await discardBody(response);
+    const retryAfterMs = retryAfterDelayMs(response.headers.get("retry-after"), retryAfterCapMs);
+    await wait(retryAfterMs ?? delays[attempt]);
   }
 }
 
@@ -87,7 +122,7 @@ export function buildFeeBumpXdr(innerSignedXdr: string, sponsor: Keypair, maxFee
 }
 
 /**
- * Unsigned transaction where `sponsor` pays the reserves for the target account (created with 0 XLM
+ * Unsigned transaction where `sponsor` pays the reserves for the target account (created with 1 XLM
  * when missing) and its USDC trustline. Must be signed by both the sponsor and the target.
  *
  * `baseFeeStroops` defaults to 100_000 per operation. Testnet surge pricing has pushed the p90 fee
@@ -131,25 +166,51 @@ export async function loadHorizonAccount(publicKey: string, fetchFn: FetchLike =
 
 const HORIZON_TX_ATTEMPTS = 5;
 const HORIZON_TX_RETRY_MS = 1_000;
+/** Overall wall-clock ceiling for resolving one hash, so polling cannot run for minutes. */
+const HORIZON_TX_BUDGET_MS = 60_000;
+
+export type HorizonVerificationOptions = {
+  /** Overall budget in ms shared by every poll and retry. Defaults to 60000. */
+  budgetMs?: number;
+};
 
 /**
  * Confirms a submitted transaction on Horizon. Fails closed unless Horizon reports
  * `successful: true`; a hash that Trustless Work returned is not proof that the envelope succeeded.
- * Horizon can lag the submit response, so 404s are polled briefly. Network failures are retried by
- * `fetchWithRetry`, but an explicit `successful: false` is final.
+ * Horizon can lag the submit response, so 404s are polled briefly. Transport failures and `429`/`5xx`
+ * responses are retried by `fetchWithRetry`, but an explicit `successful: false` is final.
+ *
+ * The whole lookup is bounded by `options.budgetMs` (default 60s) so a rate-limited Horizon cannot
+ * hold a request open for `attempts * fetches * connect timeout`. The budget is checked between
+ * polls, so a single in-flight poll may overshoot it by at most one fetch attempt.
  */
-export async function verifyHorizonTransactionSuccess(txHash: string, fetchFn: FetchLike = fetch, retry: FetchRetryOptions = {}): Promise<void> {
+export async function verifyHorizonTransactionSuccess(
+  txHash: string,
+  fetchFn: FetchLike = fetch,
+  retry: FetchRetryOptions = {},
+  options: HorizonVerificationOptions = {},
+): Promise<void> {
+  const budgetMs = Math.max(options.budgetMs ?? HORIZON_TX_BUDGET_MS, 0);
+  const deadline = Date.now() + budgetMs;
+  const remainingMs = () => deadline - Date.now();
+  const wait = retry.sleepFn ?? sleep;
+  let polls = 0;
   for (let attempt = 0; attempt < HORIZON_TX_ATTEMPTS; attempt++) {
+    if (remainingMs() <= 0) break;
     const res = await fetchWithRetry(fetchFn, `${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`, undefined, retry);
+    polls += 1;
     if (res.ok) {
       const payload = (await res.json()) as { successful?: unknown };
       if (payload.successful === true) return;
       throw new Error(`Transaction ${txHash} failed on Horizon (successful: ${String(payload.successful)}).`);
     }
     if (res.status !== 404) throw new Error(`Horizon transaction lookup failed (${res.status}) for ${txHash}.`);
-    if (attempt < HORIZON_TX_ATTEMPTS - 1) await sleep(HORIZON_TX_RETRY_MS);
+    if (attempt === HORIZON_TX_ATTEMPTS - 1) break;
+    const pause = Math.min(HORIZON_TX_RETRY_MS, remainingMs());
+    if (pause <= 0) break;
+    await wait(pause);
   }
-  throw new Error(`Transaction ${txHash} was not found on Horizon after ${HORIZON_TX_ATTEMPTS} attempts.`);
+  throw new Error(`Transaction ${txHash} was not found on Horizon (${polls} of ${HORIZON_TX_ATTEMPTS} polls, ${budgetMs}ms budget).`);
 }
 
 export type HorizonTransactionStatus = "SUCCESS" | "FAILED" | "NOT_FOUND";
