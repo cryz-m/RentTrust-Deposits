@@ -88,9 +88,9 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
     if (u.pathname.endsWith("/resolve-dispute")) {
       if (!state.disputed) return Response.json({ status: "FAILED", message: "Escrow not in dispute" }, { status: 500 });
       const total = (body.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0);
-      if (state.balance !== null) {
-        const expected = state.balance * (1 - (platformFeePercent + 0.3) / 100);
-        if (Math.abs(total - expected) > 0.00001) return Response.json({ status: "FAILED", message: `distributions ${total} != ${expected}` }, { status: 500 });
+      // The contract requires distributions to total the current gross balance; fees come off on-chain.
+      if (state.balance !== null && Math.abs(total - state.balance) > 0.00001) {
+        return Response.json({ status: "FAILED", message: `distributions ${total} != balance ${state.balance}` }, { status: 500 });
       }
     }
     const source = String(body[SIGNER_FIELD[u.pathname]]);

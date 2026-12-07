@@ -34,7 +34,7 @@ function createHarness() {
   return { deps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications };
 }
 
-test("ACCEPT opens the dispute as the guest, resolves with net distributions signed by the platform resolver", async () => {
+test("ACCEPT opens the dispute as the guest, resolves with gross distributions signed by the platform resolver", async () => {
   const { deps, tw, claim, escrow, transitions, payouts, notifications } = createHarness();
   assert.equal(getGuestClaimDeadline(claim.createdAt).toISOString(), "2026-06-03T12:00:00.000Z");
   const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
@@ -43,12 +43,13 @@ test("ACCEPT opens the dispute as the guest, resolves with net distributions sig
     ["startDispute", tw.userKey("g_1").publicKey()],
     ["resolveDispute", tw.platform.disputeResolver.publicKey()],
   ]);
-  // Balance 200 → 197.4 distributable after 1% + 0.3%; split 65/135 of that.
+  // Balance 200: distributions are gross (65/135, sum 200); fees are deducted on-chain.
   const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
   assert.deepEqual(resolve.distributions, [
-    { address: tw.userKey("h_1").publicKey(), amount: 64.155 },
-    { address: tw.userKey("g_1").publicKey(), amount: 133.245 },
+    { address: tw.userKey("h_1").publicKey(), amount: 65 },
+    { address: tw.userKey("g_1").publicKey(), amount: 135 },
   ]);
+  assert.equal(Math.round((resolve.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0) * 1e6) / 1e6, 200);
   assert.equal(res.claim.status, "RESOLVED_SPLIT");
   assert.match(String(escrow.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(escrow.feesWithheldAmount, 2.6);
