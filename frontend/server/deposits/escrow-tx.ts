@@ -1,7 +1,7 @@
 import { trustlessWork, type TrustlessWorkClient, type UnsignedTransactionResponse } from "../../lib/trustless-work.ts";
 import { getPlatformKeypair, type PlatformRole } from "../stellar/platform-keys.ts";
 import { wrapFeeBumpTransaction } from "../stellar/sponsor.ts";
-import { signTransactionXdr } from "../stellar/transactions.ts";
+import { signTransactionXdr, transactionHashHex, verifyHorizonTransactionSuccess } from "../stellar/transactions.ts";
 import { ensureUserEmbeddedWallet, signUserTransactionXdr } from "../wallet/embedded-wallet.ts";
 
 /** Who must sign an escrow transaction: a user's embedded wallet or a platform-held role key. */
@@ -20,6 +20,8 @@ export interface EscrowTxDeps {
   platformPublicKey?: (role: PlatformRole) => string;
   signPlatformXdr?: (role: PlatformRole, xdr: string) => string;
   wrapFeeBump?: typeof wrapFeeBumpTransaction;
+  /** Confirms a live transaction hash on Horizon; must reject unless the envelope succeeded. */
+  verifyTx?: (txHash: string) => Promise<void>;
 }
 
 export type ResolvedEscrowTxDeps = Required<EscrowTxDeps>;
@@ -33,6 +35,7 @@ export function resolveEscrowTxDeps(deps?: EscrowTxDeps): ResolvedEscrowTxDeps {
     platformPublicKey: deps?.platformPublicKey ?? ((role) => getPlatformKeypair(role).publicKey()),
     signPlatformXdr: deps?.signPlatformXdr ?? ((role, xdr) => signTransactionXdr(xdr, getPlatformKeypair(role))),
     wrapFeeBump: deps?.wrapFeeBump ?? wrapFeeBumpTransaction,
+    verifyTx: deps?.verifyTx ?? ((txHash) => verifyHorizonTransactionSuccess(txHash)),
   };
 }
 
@@ -49,5 +52,8 @@ export async function executeEscrowTx(
     : deps.signPlatformXdr(input.signer.role, input.tx.unsignedTransaction);
   const bumped = await deps.wrapFeeBump({ innerXdr: signedXdr });
   const sent = await deps.trustlessWork.sendTransaction({ depositId: input.depositId, operation: input.operation, signedXdr: bumped.feeBumpXdr, txHash: bumped.txHash });
+  // Never report a live hash as done until Horizon confirms the envelope succeeded; simulated runs have no ledger.
+  // Horizon indexes a fee-bump transaction by its inner hash, so verify the signed inner envelope, not the bump hash.
+  if (sent.mode === "live") await deps.verifyTx(transactionHashHex(signedXdr));
   return { txHash: sent.txHash, contractId: sent.contractId };
 }

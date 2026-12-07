@@ -24,7 +24,7 @@ const REQUIRED: Record<string, string[]> = {
 };
 
 export type TwCall = { path: string; body: Record<string, unknown> };
-export type SentTx = { operation: string; source: string; sponsored: boolean };
+export type SentTx = { operation: string; source: string; sponsored: boolean; txHash: string };
 
 const sig = (s: { toXDR(): Uint8Array }) => Buffer.from(s.toXDR()).subarray(-64);
 
@@ -40,7 +40,9 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
   const platform: Record<PlatformRole, Keypair> = { releaseSigner: Keypair.random(), disputeResolver: Keypair.random() };
   const calls: TwCall[] = [];
   const sent: SentTx[] = [];
+  const verified: string[] = [];
   const state = { disputed: false, balance: opts.balance ?? null as number | null };
+  let pendingFundAmount: number | null = null;
   const userKey = (id: string) => users.get(id) ?? users.set(id, Keypair.random()).get(id)!;
   const platformFeePercent = opts.platformFeePercent ?? 1;
 
@@ -57,12 +59,20 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
       const signedBySource = inner.signatures.some((s) => Keypair.fromPublicKey(inner.source).verify(Buffer.from(inner.hash()), sig(s)));
       if (!signedBySource) return Response.json({ status: "FAILED", message: "tx_bad_auth" }, { status: 400 });
       const operation = String((inner.operations[0] as Operation.ManageData).name).replace(/^tw:/, "");
+      // Horizon indexes a fee-bump transaction by its inner hash; record the same hash the service verifies.
+      const txHash = Buffer.from(inner.hash()).toString("hex");
       if (operation === "startDispute") state.disputed = true;
-      sent.push({ operation, source: inner.source, sponsored: env instanceof FeeBumpTransaction });
+      if (operation === "fundEscrow" && pendingFundAmount !== null) {
+        // Horizon would report the escrow balance after funding; keep the stand-in honest for split tests.
+        state.balance = pendingFundAmount;
+        pendingFundAmount = null;
+      }
+      sent.push({ operation, source: inner.source, sponsored: env instanceof FeeBumpTransaction, txHash });
       return Response.json({ status: "SUCCESS", contractId: operation === "deployEscrow" ? "CESCROWTEST" : undefined });
     }
     const missing = (REQUIRED[u.pathname] ?? []).filter((k) => body[k] === undefined);
     if (missing.length || "depositId" in body) return Response.json({ status: "FAILED", message: `bad body: ${missing}` }, { status: 400 });
+    if (u.pathname.endsWith("/fund-escrow")) pendingFundAmount = Number(body.amount);
     if (u.pathname.endsWith("/resolve-dispute")) {
       if (!state.disputed) return Response.json({ status: "FAILED", message: "Escrow not in dispute" }, { status: 500 });
       const total = (body.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0);
@@ -94,6 +104,11 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
       return tx.toXDR();
     },
     wrapFeeBump: wrapFeeBumpTransaction,
+    // Horizon stand-in: only hashes this fake submitted are considered confirmed.
+    verifyTx: async (txHash) => {
+      if (!sent.some((t) => t.txHash === txHash)) throw new Error(`Horizon: transaction ${txHash} not found.`);
+      verified.push(txHash);
+    },
   };
-  return { deps, calls, sent, state, platform, userKey, platformAddress: () => platform.releaseSigner.publicKey() };
+  return { deps, calls, sent, verified, state, platform, userKey, platformAddress: () => platform.releaseSigner.publicKey() };
 }

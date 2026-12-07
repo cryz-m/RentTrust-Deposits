@@ -32,8 +32,10 @@ export async function resolveEscrowSplit(
   }
 
   const state = await tw.getEscrow({ depositId: input.depositId, contractId: input.contractId });
-  const balance = state.balance ?? input.depositGross;
-  if (!(balance > 0)) throw new Error(`Escrow ${input.contractId} has no balance to distribute.`);
+  // Simulated escrows have no ledger balance, so the funded gross is a deliberate test/dev stand-in.
+  // Live escrows must fail closed: a missing or empty balance is unknown, never the gross amount.
+  const balance = state.mode === "simulated" ? (state.balance ?? input.depositGross) : state.balance;
+  if (balance == null || !(balance > 0)) throw new Error(`Escrow ${input.contractId} has no confirmed balance to distribute (mode: ${state.mode}).`);
   const split = splitDistributable({ balance, platformFeePercent: tw.platformFeePercent, hostGross: input.hostGross, depositGross: input.depositGross });
 
   const hostAddress = await tx.ensureWallet(input.host.id, input.host.email);

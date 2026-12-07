@@ -109,8 +109,11 @@ export async function deployDepositEscrow({ depositRequestId, actorId, actorRole
 
 export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }: EscrowActionActor, deps?: EscrowDeps) {
   const { db, deposit, tx, transitionStatus } = await resolveCtx(depositRequestId, actorId, actorRole, deps);
+  // Funding spends the linked guest's own wallet. No host, mediator or unrelated guest may trigger it.
+  if (actorRole !== "GUEST") throw new EscrowServiceError("Only the linked guest can fund the escrow.", 403);
+  if (!deposit.guestId || !deposit.guest) throw new EscrowServiceError("Guest account must be linked before funding escrow.", 400);
+  if (deposit.guestId !== actorId) throw new EscrowServiceError("Only the linked guest can fund the escrow.", 403);
   if (deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Deposit must be PENDING_FUND to fund (current: ${deposit.status}).`, 409);
-  if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked before funding escrow.", 400);
   if (db.auditEvent?.findFirst) {
     const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
     if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
