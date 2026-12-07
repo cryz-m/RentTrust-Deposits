@@ -12,6 +12,7 @@ const TEMPLATES: NotificationTemplate[] = [
   "DISPUTE_RESOLVED",
   "DEPOSIT_RELEASED",
   "CLAIM_ACCEPTED_BY_GUEST",
+  "CLAIM_ACCEPTED_RECEIPT",
   "CLAIM_DISPUTED_BY_GUEST",
   "CLAIM_ESCALATED",
 ];
@@ -114,6 +115,12 @@ test("CLAIM_ACCEPTED_RECEIPT renders the guest receipt in Spanish and English", 
   assert.match(es.text, /Aceptaste el reclamo por 65 USDC/);
   assert.match(es.text, /Monto devuelto al huésped: \$135\.00 USD/);
   assert.match(es.html, /\/d\/villa-azul"/);
-  const en = renderNotificationEmail({ template: "CLAIM_ACCEPTED_RECEIPT", locale: "en", data });
+  const enData = { ...data, receipt: "Guest net received: 133.245 USDC" };
+  const en = renderNotificationEmail({ template: "CLAIM_ACCEPTED_RECEIPT", locale: "en", data: enData });
   assert.match(en.subject, /Claim settled — your receipt/);
+  assert.match(en.text, /You accepted the 65 USDC claim/);
+  assert.match(en.text, /Guest net received: 133\.245 USDC/);
+  // The English body must not fall back to the Spanish copy or receipt block.
+  assert.doesNotMatch(en.text, /Aceptaste el reclamo/);
+  assert.doesNotMatch(en.text, /Monto devuelto al huésped/);
 });

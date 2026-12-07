@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
-import { escalateExpiredClaims, getGuestClaimDeadline, respondToPartialClaim, type ClaimResponseDeps, type EscalateClaimsDeps } from "../server/deposits/claim-response.ts";
+import { CLAIM_RECEIPT_AUDIT_EVENTS, escalateExpiredClaims, getGuestClaimDeadline, respondToPartialClaim, type ClaimResponseDeps, type EscalateClaimsDeps } from "../server/deposits/claim-response.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
-function createHarness() {
-  const tw = createEscrowTestDeps({ platformFeePercent: 1, balance: 200 });
+function createHarness(opts: { balance?: number } = {}) {
+  const tw = createEscrowTestDeps({ platformFeePercent: 1, balance: opts.balance ?? 200 });
   const claim = { id: "cl_1", depositRequestId: "dep_1", claimedAmount: "65.000000", currency: "USDC", reason: "[DAMAGE] Broken lamp", status: "PROPOSED", createdAt: new Date("2026-06-01T12:00:00Z") };
   const escrow = { id: "esc_1", contractId: "C_1", approverAddress: tw.userKey("h_1").publicKey(), serviceProviderAddress: tw.userKey("g_1").publicKey(), disputeResolverAddress: tw.platform.disputeResolver.publicKey(), releaseTxHash: null as string | null } as Record<string, unknown> & { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null };
   const deposit = {
@@ -17,6 +18,7 @@ function createHarness() {
   const linkedEvidence: string[] = [];
   const payouts: Array<{ amountUsd: number; destinationPublicKey: string }> = [];
   const notifications: Array<{ to: string; template: string }> = [];
+  const auditEvents: Array<Record<string, unknown>> = [];
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
@@ -25,13 +27,13 @@ function createHarness() {
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async ({ where }) => { linkedEvidence.push(...where.id.in); return { count: where.id.in.length }; } },
       depositHold: { findMany: async () => [] },
-      auditEvent: { create: async ({ data }) => data },
+      auditEvent: { create: async ({ data }) => { auditEvents.push(data as unknown as Record<string, unknown>); return data; } },
     },
     paymentRail: { initiatePayout: async (input) => { payouts.push({ amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey }); return { payoutId: "pay_1", depositRequestId: "dep_1", status: "COMPLETED", mode: "simulated", method: "SINPE", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref_1" }; } },
     notify: (async (input: { to: string; template: string }) => { notifications.push({ to: input.to, template: input.template }); return { sent: true }; }) as unknown as ClaimResponseDeps["notify"],
     transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return { ...deposit, status: input.toStatus }; },
   };
-  return { deps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications };
+  return { deps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications, auditEvents };
 }
 
 test("ACCEPT opens the dispute as the guest, resolves with gross distributions signed by the platform resolver", async () => {
@@ -63,7 +65,7 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
 });
 
 test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both parties and the audit trail", async () => {
-  const { deps } = createHarness();
+  const { deps, auditEvents } = createHarness();
   const sent: Array<{ to: string; template: string; data?: Record<string, unknown> }> = [];
   const metadata: Array<Record<string, unknown>> = [];
   deps.notify = (async (input: { to: string; template: string; data?: Record<string, unknown> }) => { sent.push(input); return { ok: true }; }) as unknown as ClaimResponseDeps["notify"];
@@ -74,11 +76,16 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
   await new Promise((r) => setImmediate(r));
 
   // Gross: 200 deposit, 65 retained, 135 refunded. Net (1% + 0.3% on-chain): 197.4 split 65/200.
-  const receipt = metadata[0].receipt as Record<string, number | boolean>;
-  assert.deepEqual(receipt, {
-    depositAmount: 200, retainedAmount: 65, refundedAmount: 135, platformFee: 2, networkFee: 0.6,
-    retainedNetAmount: 64.155, refundedNetAmount: 133.245, invoiceNoticeIssued: true,
+  const receipt = metadata[0].receipt as Record<string, unknown>;
+  const { summaryHash, ...receiptValues } = receipt;
+  assert.deepEqual(receiptValues, {
+    depositAmount: 200, settledBalance: 200, retainedAmount: 65, refundedAmount: 135,
+    currency: "USDC", platformFeePercent: 1, platformFee: 2, networkFee: 0.6,
+    retainedNetAmount: 64.155, refundedNetAmount: 133.245,
+    invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
+    invoiceNoticeId: "cr-invoice-notice-retained-v1",
   });
+  assert.match(String(summaryHash), /^[a-f0-9]{64}$/);
   // Receipt nets are exactly what the escrow paid out, and gross = nets + fees.
   assert.equal(receipt.retainedNetAmount, res.escrow?.releasedToHostAmount);
   assert.equal(receipt.refundedNetAmount, res.escrow?.releasedToGuestAmount);
@@ -89,6 +96,8 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
   const guest = sent.find((n) => n.template === "CLAIM_ACCEPTED_RECEIPT")!;
   assert.equal(guest.to, "guest@test.com");
   assert.equal(guest.data?.amount, 133.245);
+  const receiptText = String(guest.data?.receipt);
+  assert.equal(summaryHash, createHash("sha256").update(receiptText, "utf8").digest("hex"));
   for (const n of [host, guest]) {
     const text = String(n.data?.receipt);
     assert.match(text, /Monto devuelto al huésped: \$135\.00 USD/);
@@ -97,6 +106,86 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
     assert.match(text, /Comisión de plataforma \(1%\): \$2\.00 USD/);
     assert.match(text, /Neto recibido por el huésped: \$133\.25 USD/);
     assert.match(text, /Neto recibido por el alojamiento: \$64\.16 USD/);
+  }
+
+  // The pending receipt and the transition audit carry the same reproducible receipt.
+  const pending = auditEvents.find((e) => e.eventType === "CLAIM_RECEIPT_PENDING")!;
+  assert.deepEqual((pending.metadata as Record<string, unknown>).receipt, receipt);
+  const notification = auditEvents.find((e) => e.eventType === "CLAIM_RECEIPT_NOTIFICATION")!;
+  assert.equal((notification.metadata as Record<string, unknown>).outcome, "SENT");
+});
+
+test("ACCEPT uses the live escrow balance, not deposit.amount, as the fee and net basis everywhere", async () => {
+  const { deps, tw, auditEvents } = createHarness({ balance: 190 });
+  const sent: Array<{ to: string; template: string; data?: Record<string, unknown> }> = [];
+  const metadata: Array<Record<string, unknown>> = [];
+  deps.notify = (async (input: { to: string; template: string; data?: Record<string, unknown> }) => { sent.push(input); return { ok: true, status: "SENT", mode: "simulated", providerMessageId: null }; }) as unknown as ClaimResponseDeps["notify"];
+  const transition = deps.transitionStatus!;
+  deps.transitionStatus = async (input) => { metadata.push(input.metadata as Record<string, unknown>); return transition(input); };
+
+  const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+
+  // The escrow holds 190, not the 200 deposit: distributions stay proportional to 65/135.
+  const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
+  assert.deepEqual(resolve.distributions, [
+    { address: tw.userKey("h_1").publicKey(), amount: 61.75 },
+    { address: tw.userKey("g_1").publicKey(), amount: 128.25 },
+  ]);
+  assert.equal(res.escrow?.releasedToHostAmount, 60.94725);
+  assert.equal(res.escrow?.releasedToGuestAmount, 126.58275);
+  assert.equal(res.escrow?.feesWithheldAmount, 2.47);
+  assert.deepEqual(res.payout?.amountUsd, 126.58275);
+
+  const receipt = metadata[0].receipt as Record<string, unknown>;
+  const { summaryHash, ...receiptValues } = receipt;
+  assert.deepEqual(receiptValues, {
+    depositAmount: 200, settledBalance: 190, retainedAmount: 65, refundedAmount: 135,
+    currency: "USDC", platformFeePercent: 1, platformFee: 1.9, networkFee: 0.57,
+    retainedNetAmount: 60.94725, refundedNetAmount: 126.58275,
+    invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
+    invoiceNoticeId: "cr-invoice-notice-retained-v1",
+  });
+  assert.equal(metadata[0].settledBalance, 190);
+  assert.equal(metadata[0].feesWithheld, 2.47);
+
+  const guest = sent.find((n) => n.template === "CLAIM_ACCEPTED_RECEIPT")!;
+  assert.equal(guest.data?.amount, 126.58275);
+  const text = String(guest.data?.receipt);
+  assert.match(text, /Saldo liquidado en escrow: \$190\.00 USD/);
+  assert.match(text, /Comisión de plataforma \(1%\): \$1\.90 USD/);
+  assert.match(text, /Comisión de red Trustless Work \(0\.3%\): \$0\.57 USD/);
+  assert.match(text, /Neto recibido por el huésped: \$126\.58 USD/);
+  assert.match(text, /Neto recibido por el alojamiento: \$60\.95 USD/);
+  assert.equal(summaryHash, createHash("sha256").update(text, "utf8").digest("hex"));
+
+  const pending = auditEvents.find((e) => e.eventType === CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING)!;
+  assert.deepEqual((pending.metadata as Record<string, unknown>).receipt, receipt);
+  assert.deepEqual((pending.metadata as Record<string, unknown>).settledBalance, 190);
+});
+
+test("ACCEPT records SENT, SIMULATED and FAILED guest receipt outcomes without failing the claim", async () => {
+  const cases = [
+    { result: { ok: true, status: "SENT", mode: "resend", providerMessageId: "msg_1" }, expected: "SENT" },
+    { result: { ok: true, status: "SENT", mode: "simulated", providerMessageId: null }, expected: "SIMULATED" },
+    { result: new Error("provider unavailable"), expected: "FAILED" },
+  ] as const;
+
+  for (const { result, expected } of cases) {
+    const { deps, auditEvents } = createHarness();
+    deps.notify = (async (input: { template: string }) => {
+      if (input.template !== "CLAIM_ACCEPTED_RECEIPT") return { ok: true, status: "SENT", mode: "simulated", providerMessageId: null };
+      if (result instanceof Error) throw result;
+      return result;
+    }) as unknown as ClaimResponseDeps["notify"];
+
+    const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+    assert.equal((res.deposit as { status: string }).status, "RESOLVED_SPLIT", expected);
+
+    const event = auditEvents.find((e) => e.eventType === CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION)!;
+    const eventMetadata = event.metadata as Record<string, unknown>;
+    assert.equal(eventMetadata.outcome, expected);
+    assert.equal(eventMetadata.template, "CLAIM_ACCEPTED_RECEIPT");
+    if (expected === "FAILED") assert.match(String(eventMetadata.error), /provider unavailable/);
   }
 });
 

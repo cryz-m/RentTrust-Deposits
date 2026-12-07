@@ -82,12 +82,19 @@ test("receipt nets always equal the escrow split, never a rounding unit apart", 
   assert.equal(buildFiscalReceiptBreakdown({ depositAmount: 30.48, retainedAmount: 30.48, currency: "USDC", platformFeePercent: 0 }).refundedNetAmount, 0);
 });
 
-test("receipt uses the settled on-chain nets when given (live balance can differ from the deposit)", () => {
-  const r = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1, settledNet: { retained: 64.1, refunded: 133.2 } });
-  assert.equal(r.retainedNetAmount, 64.1);
-  assert.equal(r.refundedNetAmount, 133.2);
-  assert.match(r.summaryText, /Neto recibido por el huésped: \$133\.20 USD/);
-  assert.match(r.summaryText, /Neto recibido por el alojamiento: \$64\.10 USD/);
-  // Gross lines stay gross.
+test("receipt uses the settled balance and nets when the live escrow differs from the deposit", () => {
+  const r = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1, settledBalance: 190, settledNet: { retained: 60.94725, refunded: 126.58275 } });
+  // Fees are deducted on-chain from the 190 actually held, not the 200 deposit.
+  assert.equal(r.settledBalance, 190);
+  assert.equal(r.platformFee, 1.9);
+  assert.equal(r.networkFee, 0.57);
+  assert.equal(r.retainedNetAmount, 60.94725);
+  assert.equal(r.refundedNetAmount, 126.58275);
+  assert.equal(Math.round((r.retainedNetAmount + r.refundedNetAmount + r.platformFee + r.networkFee) * 1e6) / 1e6, 190);
+  assert.match(r.summaryText, /Saldo liquidado en escrow: \$190\.00 USD/);
+  assert.match(r.summaryText, /Neto recibido por el huésped: \$126\.58 USD/);
+  assert.match(r.summaryText, /Neto recibido por el alojamiento: \$60\.95 USD/);
+  // Gross claim lines stay deposit-based.
   assert.match(r.summaryText, /Monto devuelto al huésped: \$135\.00 USD/);
+  assert.match(r.summaryText, /Monto retenido: \$65\.00 USD/);
 });

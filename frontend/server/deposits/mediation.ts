@@ -115,7 +115,7 @@ export async function resolveDisputeSplit(
     },
   });
 
-  const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent, settledNet: { retained: split.hostNet, refunded: split.guestNet } }).summaryText;
+  const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent, settledBalance: split.settledBalance, settledNet: { retained: split.hostNet, refunded: split.guestNet } }).summaryText;
   for (const to of [deposit.host.email, deposit.guest.email].filter(Boolean)) {
     void sendTransactionalNotification({ to, template: "DISPUTE_RESOLVED", depositRequestId: deposit.id, data: { hostAmount, guestAmount, currency: deposit.currency, reason: trimmedJustification, depositSlug: deposit.publicSlug, receipt } }).catch(() => {});
   }
