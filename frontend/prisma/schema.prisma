@@ -428,10 +428,19 @@ model AuditEvent {
   toStatus         DepositStatus?
   metadata         Json?
   createdAt        DateTime       @default(now())
+  // Hash-chain seal, written once by server/compliance/audit-chain.ts. A
+  // database trigger rejects any other UPDATE and every DELETE.
+  sequence         Int?           @unique
+  prevHash         String?
+  contentHash      String?
+  chainHash        String?
+  sealedAt         DateTime?
 
-  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
-  actor          User?           @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  // Restrict (not Cascade/SetNull): audit rows are append-only.
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  actor          User?           @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
 
+  @@index([sealedAt, createdAt])
   @@index([depositRequestId, createdAt])
   @@index([actorId])
   @@index([eventType])

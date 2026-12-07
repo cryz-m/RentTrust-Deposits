@@ -26,6 +26,42 @@ Hold audits include `actorId`, `actorRole`, the hold type and a normalized reaso
 Screening audits include status, provider, reference id and a reason, but never the
 raw `matches` payload, names, emails or document data.
 
+## Audit chain, legal hold and counsel export
+
+`AuditEvent` is append-only and tamper-evident (`server/compliance/audit-chain.ts`,
+migration `20261207120000_audit_chain_legal_hold`).
+
+- **Append-only in Postgres.** A trigger rejects `DELETE`, `TRUNCATE` and every
+  `UPDATE` except the one-time seal (content columns unchanged, `sealedAt` was
+  null). The deposit and actor foreign keys are `ON DELETE RESTRICT`, so deleting
+  a deposit or user can no longer cascade into the trail.
+- **Hash chain.** `/api/cron/audit-chain` (every 30 min, `CRON_SECRET` or an
+  `ADMIN_MEDIATOR` session) seals unsealed rows in `(createdAt, id)` order under a
+  Postgres advisory lock: `contentHash = sha256(canonical JSON of the event)`,
+  `chainHash = sha256("${sequence}:${prevHash}:${contentHash}")`, genesis
+  `prevHash` = 64 zeros. Writers keep using `auditEvent.create`; nothing changes
+  at call sites.
+- **Verification.** The same cron recomputes the chain from genesis and returns
+  500 with `failure: { sequence, eventId, reason }` on the first broken link
+  (`SEQUENCE_GAP`, `PREV_HASH_MISMATCH`, `CONTENT_HASH_MISMATCH`,
+  `CHAIN_HASH_MISMATCH`). The head sequence and hash are logged on every run
+  (`audit_chain.verified`); keep those logs outside the database as the external
+  anchor, because removing the newest rows is only detectable against a
+  previously recorded head.
+- **Legal hold.** `Customer.legalHold` already blocks KYC erasure and the retention
+  purge in `server/kyc/service.ts`. A second trigger now enforces it in Postgres:
+  a held `Customer` cannot be deleted, have `erasedAt` set, or have `email` /
+  `documentIdCiphertext` cleared. Release the hold first.
+- **Counsel export.** `GET /api/admin/audit/export?depositRequestId=&from=&to=`
+  (admin session + MFA step-up) returns `renttrust.audit-export.v1` JSON: the
+  verification report, and per event the sequence, ids, statuses, redacted
+  metadata and `prevHash` / `contentHash` / `chainHash`. Free-text and identity
+  metadata (reasons, notes, recipients, user agents, emails, phones, documents,
+  addresses, IPs, names) is replaced with `[REDACTED]`; KYC tables are never
+  read. `contentHash` covers the unredacted row, so links stay checkable offline.
+  Each export is itself recorded as `AUDIT_TRAIL_EXPORTED`. Exports cap at
+  10,000 events (`truncated: true`); narrow the date range beyond that.
+
 ## Dual control
 
 `DepositHold` stores the release workflow so no extra approval table is needed:
