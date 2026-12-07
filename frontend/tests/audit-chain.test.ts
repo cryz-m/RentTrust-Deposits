@@ -12,6 +12,7 @@ import {
   redactAuditMetadata,
   sealAuditChain,
   verifyAuditChain,
+  verifyAuditExportSignature,
   type AuditChainDb,
   type AuditEventRow,
 } from "../server/compliance/audit-chain.ts";
@@ -438,4 +439,97 @@ test("migration makes audit rows append-only and enforces legal hold in Postgres
   assert.match(sql, /BEFORE UPDATE OR DELETE ON "Customer"/);
   assert.match(sql, /"AuditEvent_depositRequestId_fkey".*ON DELETE RESTRICT/);
   assert.doesNotMatch(sql, /"AuditEvent_actorId_fkey"[^;]*ON DELETE SET NULL/);
+});
+
+test("export is Ed25519-signed; any edit or a different key fails verification", async () => {
+  const { db } = createAuditStore();
+  await seedLifecycle(db);
+  await sealAuditChain({}, { db });
+  const env = {
+    NODE_ENV: "production",
+    AUDIT_EXPORT_SIGNING_KEY: "1f".repeat(32),
+  } as NodeJS.ProcessEnv;
+  const exported = await exportAuditTrail(
+    { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
+    { db, env },
+  );
+
+  assert.equal(exported.signature.algorithm, "Ed25519");
+  assert.equal(exported.signature.mode, "configured");
+  // Counsel receives a JSON file: verification must survive serialization.
+  const received = JSON.parse(JSON.stringify(exported, null, 2));
+  assert.equal(verifyAuditExportSignature(received), true);
+  assert.equal(verifyAuditExportSignature(received, exported.signature.publicKey), true);
+
+  const tampered = structuredClone(received);
+  tampered.events[3].eventType = "ESCROW_REFUNDED";
+  assert.equal(verifyAuditExportSignature(tampered), false);
+
+  const dropped = structuredClone(received);
+  dropped.events.splice(1, 1);
+  dropped.eventCount = 3;
+  assert.equal(verifyAuditExportSignature(dropped), false);
+
+  const devSigned = await exportAuditTrail(
+    { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
+    { db, env: { NODE_ENV: "test" } as NodeJS.ProcessEnv },
+  );
+  assert.equal(devSigned.signature.mode, "development");
+  assert.equal(verifyAuditExportSignature(devSigned), true);
+  assert.equal(verifyAuditExportSignature(devSigned, exported.signature.publicKey), false);
+});
+
+test("export fails closed in production without a signing key and records nothing", async () => {
+  const { db, rows } = createAuditStore();
+  await seedLifecycle(db);
+  const before = rows.length;
+  for (const key of [undefined, "replace-with-64-hex-character-ed25519-seed"]) {
+    await assert.rejects(
+      () =>
+        exportAuditTrail(
+          { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
+          {
+            db,
+            env: { NODE_ENV: "production", AUDIT_EXPORT_SIGNING_KEY: key } as NodeJS.ProcessEnv,
+          },
+        ),
+      /AUDIT_EXPORT_SIGNING_KEY environment variable is required in production/,
+    );
+  }
+  await assert.rejects(
+    () =>
+      exportAuditTrail(
+        { actorId: "med_1", actorRole: "ADMIN_MEDIATOR" },
+        { db, env: { NODE_ENV: "test", AUDIT_EXPORT_SIGNING_KEY: "not-hex" } as NodeJS.ProcessEnv },
+      ),
+    /must be 64 hex characters/,
+  );
+  assert.equal(rows.length, before);
+});
+
+test("migration forbids physical deletes and cascades for retained records", () => {
+  const sql = readFileSync(
+    new URL(
+      "../prisma/migrations/20261207130000_evidence_retention_no_physical_delete/migration.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  for (const table of [
+    "DepositRequest",
+    "EscrowRecord",
+    "ClaimDispute",
+    "DepositHold",
+    "EvidenceFile",
+  ]) {
+    assert.match(sql, new RegExp(`BEFORE DELETE ON "${table}"`));
+    assert.match(sql, new RegExp(`BEFORE TRUNCATE ON "${table}"`));
+  }
+  assert.doesNotMatch(sql, /ON DELETE CASCADE/);
+  assert.match(sql, /BEFORE UPDATE ON "EvidenceFile"/);
+  const schema = readFileSync(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    schema,
+    /depositRequest\s+DepositRequest\??\s+@relation\([^)]*onDelete: Cascade/,
+  );
 });

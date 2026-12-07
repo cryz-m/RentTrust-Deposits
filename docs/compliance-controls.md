@@ -61,6 +61,29 @@ migration `20261207120000_audit_chain_legal_hold`).
   read. `contentHash` covers the unredacted row, so links stay checkable offline.
   Each export is itself recorded as `AUDIT_TRAIL_EXPORTED`. Exports cap at
   10,000 events (`truncated: true`); narrow the date range beyond that.
+- **Signed export.** Each export carries an Ed25519 `signature` over the
+  canonical JSON (sorted keys) of the export without `signature`, plus the
+  signer's SPKI public key and `keyId`. `verifyAuditExportSignature` checks it;
+  counsel should pin the production public key rather than trust the embedded
+  one. The key is `AUDIT_EXPORT_SIGNING_KEY` (32-byte seed, 64 hex chars);
+  production refuses to export without it. Dev/test sign with a fixed, public
+  dev key and mark `mode: "development"`.
+- **No physical delete.** `DepositRequest`, `EscrowRecord`, `ClaimDispute`,
+  `DepositHold` and `EvidenceFile` reject `DELETE`/`TRUNCATE` in Postgres, and
+  their foreign keys to `DepositRequest` are `ON DELETE RESTRICT` (no cascade).
+  Personal data is removed by anonymizing `Customer`, never by deleting records.
+- **Evidence integrity.** The presigned PUT signs `content-type`,
+  `content-length` and `x-amz-checksum-sha256`. `POST /api/evidence/:id/confirm`
+  re-downloads and re-hashes the object. A mismatch sets
+  `verificationFailedAt` / `verificationFailureReason` and records
+  `EVIDENCE_VERIFICATION_FAILED` instead of deleting the row; a match records
+  `EVIDENCE_VERIFIED`. A trigger keeps the hashed fields (`storageKey`,
+  `sha256Hash`, `sizeBytes`, `mimeType`, owner, stage) immutable and each
+  verification outcome write-once. Failed uploads do not count toward the
+  arrival-evidence quota.
+- **Bucket (infrastructure, not code).** Enable versioning and a default
+  retention / Object Lock (or R2 bucket lock rule) on the evidence bucket so an
+  object cannot be overwritten or deleted after confirmation.
 
 ## Dual control
 

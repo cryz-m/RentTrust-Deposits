@@ -323,7 +323,7 @@ model EscrowRecord {
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
 
   @@index([network])
 }
@@ -342,9 +342,13 @@ model EvidenceFile {
   sha256Hash       String
   notes            String?
   verifiedAt       DateTime?
+  // Set when the server re-hash does not match. The row is kept as a record of
+  // the failed upload; physical deletes are blocked by a database trigger.
+  verificationFailedAt      DateTime?
+  verificationFailureReason String?
   createdAt        DateTime      @default(now())
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
   claimDispute   ClaimDispute?  @relation(fields: [claimDisputeId], references: [id], onDelete: SetNull)
   uploader       User           @relation("EvidenceUploader", fields: [uploaderId], references: [id], onDelete: Restrict)
 
@@ -372,7 +376,7 @@ model ClaimDispute {
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
   proposedBy     User           @relation("ClaimProposer", fields: [proposedById], references: [id], onDelete: Restrict)
   mediator       User?          @relation("ClaimMediator", fields: [mediatorId], references: [id], onDelete: SetNull)
   evidenceFiles  EvidenceFile[]
@@ -411,7 +415,7 @@ model DepositHold {
   createdAt              DateTime                 @default(now())
   updatedAt              DateTime                 @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
 
   @@index([depositRequestId, status])
   @@index([status])

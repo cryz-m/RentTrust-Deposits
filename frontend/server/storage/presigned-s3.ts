@@ -109,12 +109,14 @@ export function createPresignedStorageUrl(p: {
 }
 
 /**
- * Presigned PUT that binds the declared size and SHA-256 into the signature.
- * The storage provider rejects any upload whose length or checksum differs,
- * so the object can only ever hold the bytes the client hashed.
+ * Presigned PUT that binds the declared MIME type, size and SHA-256 into the
+ * signature. The storage provider rejects any upload whose content type,
+ * length or checksum differs, so the object can only ever hold the bytes the
+ * client hashed, served with the type the server validated.
  */
 export function createPresignedEvidenceUpload(p: {
   key: string;
+  mimeType: AllowedEvidenceMimeType;
   sizeBytes: number;
   sha256Hash: string;
   expiresInSeconds?: number;
@@ -122,6 +124,7 @@ export function createPresignedEvidenceUpload(p: {
   config?: StorageConfig;
 }): { url: string; headers: Record<string, string> } {
   const headers = {
+    "content-type": p.mimeType,
     "content-length": String(p.sizeBytes),
     "x-amz-checksum-sha256": Buffer.from(p.sha256Hash, "hex").toString("base64"),
   };
@@ -160,4 +163,90 @@ export function canActorAccessDeposit(
   deposit: { hostId: string; guestId: string | null; guestEmail: string; assignedMediatorId?: string | null },
 ): boolean {
   return canActorAccessCase(actor, deposit);
+}
+
+export interface EvidenceConfirmRow {
+  id: string;
+  depositRequestId: string;
+  uploaderId: string;
+  stage: string;
+  storageKey: string;
+  sizeBytes: number;
+  sha256Hash: string;
+  verifiedAt: Date | null;
+  verificationFailedAt: Date | null;
+}
+
+export interface EvidenceConfirmDeps {
+  db?: {
+    evidenceFile: {
+      findUnique(args: { where: { id: string } }): Promise<EvidenceConfirmRow | null>;
+      update(args: {
+        where: { id: string };
+        data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
+      }): Promise<unknown>;
+    };
+    auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
+  };
+  verify?: (record: EvidenceConfirmRow) => Promise<EvidenceVerification>;
+  now?: () => Date;
+}
+
+export type EvidenceConfirmResult =
+  | { status: 200; evidenceId: string; verifiedAt: Date }
+  | { status: 403 | 404 | 422; error: string; reason?: "OBJECT_NOT_FOUND" | "SIZE_MISMATCH" | "HASH_MISMATCH" };
+
+/**
+ * Called by the uploader after the presigned PUT. The server downloads the
+ * stored object and recomputes size + SHA-256; only then is the evidence
+ * usable. A mismatch is recorded on the row and in the audit trail. The row is
+ * never deleted: it documents the failed attempt and can no longer be
+ * verified, so a tampered object cannot back a claim.
+ */
+export async function confirmEvidenceUpload(
+  input: { evidenceId: string; actorId: string; actorRole: ActorRole },
+  deps: EvidenceConfirmDeps = {},
+): Promise<EvidenceConfirmResult> {
+  const db = deps.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EvidenceConfirmDeps["db"]>);
+  const evidence = await db.evidenceFile.findUnique({ where: { id: input.evidenceId } });
+  if (!evidence) return { status: 404, error: "Evidence file not found." };
+  if (evidence.uploaderId !== input.actorId) return { status: 403, error: "Forbidden." };
+  if (evidence.verifiedAt) return { status: 200, evidenceId: evidence.id, verifiedAt: evidence.verifiedAt };
+  if (evidence.verificationFailedAt) {
+    return { status: 422, error: "Stored evidence does not match the declared file." };
+  }
+
+  const result = await (deps.verify ?? verifyStoredEvidence)(evidence);
+  const now = deps.now?.() ?? new Date();
+  if (!result.ok) {
+    // A missing object may still be uploading; only a real mismatch is final.
+    if (result.reason !== "OBJECT_NOT_FOUND") {
+      await db.evidenceFile.update({
+        where: { id: evidence.id },
+        data: { verificationFailedAt: now, verificationFailureReason: result.reason },
+      });
+      await db.auditEvent.create({
+        data: {
+          depositRequestId: evidence.depositRequestId,
+          actorId: input.actorId,
+          actorRole: input.actorRole,
+          eventType: "EVIDENCE_VERIFICATION_FAILED",
+          metadata: { evidenceId: evidence.id, stage: evidence.stage, reason: result.reason, declaredSha256: evidence.sha256Hash, actualSha256: result.actualSha256 ?? null },
+        },
+      });
+    }
+    return { status: 422, error: "Stored evidence does not match the declared file.", reason: result.reason };
+  }
+
+  await db.evidenceFile.update({ where: { id: evidence.id }, data: { verifiedAt: now } });
+  await db.auditEvent.create({
+    data: {
+      depositRequestId: evidence.depositRequestId,
+      actorId: input.actorId,
+      actorRole: input.actorRole,
+      eventType: "EVIDENCE_VERIFIED",
+      metadata: { evidenceId: evidence.id, stage: evidence.stage, sha256: result.actualSha256, sizeBytes: result.actualSize },
+    },
+  });
+  return { status: 200, evidenceId: evidence.id, verifiedAt: now };
 }

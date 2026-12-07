@@ -14,10 +14,19 @@
  * reports the first broken link (edited content, removed or reordered rows).
  *
  * `exportAuditTrail` produces the counsel-facing export: stable format, hashes
- * included so the chain can be checked offline, and metadata values that can
- * carry personal data redacted. Customer/KYC tables are never read.
+ * included so the chain can be checked offline, metadata values that can carry
+ * personal data redacted, and an Ed25519 signature over the canonical JSON so
+ * a third party can prove the file was not altered after it left the platform.
+ * Customer/KYC tables are never read.
  */
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  sign,
+  verify,
+  type KeyObject,
+} from "node:crypto";
 import { logStructured, REDACTED_VALUE, scrubSensitive } from "../observability/logger.ts";
 import { recordComplianceAudit, type ComplianceAuditActorRole } from "./audit.ts";
 
@@ -352,6 +361,89 @@ export interface AuditExportEvent {
   chainHash: string | null;
 }
 
+export const AUDIT_EXPORT_SIGNING_KEY_ENV = "AUDIT_EXPORT_SIGNING_KEY";
+// PKCS#8 DER prefix for a raw 32-byte Ed25519 seed (RFC 8410).
+const ED25519_PKCS8_PREFIX = Buffer.from("302e020100300506032b657004220420", "hex");
+const DEV_SIGNING_SEED = createHash("sha256")
+  .update("renttrust-dev-audit-export-signing-key")
+  .digest();
+
+export interface AuditExportSigningKey {
+  privateKey: KeyObject;
+  publicKeySpki: string;
+  keyId: string;
+  mode: "configured" | "development";
+}
+
+/**
+ * Loads the export signing key: a 32-byte Ed25519 seed as 64 hex characters
+ * (`openssl rand -hex 32`). Outside production a fixed, publicly known dev key
+ * is used and the signature says so; production refuses to sign without a key.
+ */
+export function getAuditExportSigningKey(
+  env: NodeJS.ProcessEnv = process.env,
+): AuditExportSigningKey {
+  const raw = env[AUDIT_EXPORT_SIGNING_KEY_ENV]?.trim();
+  const configured = Boolean(
+    raw && !raw.startsWith("replace-with-") && !raw.includes("placeholder"),
+  );
+  if (configured && !/^[0-9a-f]{64}$/i.test(raw!)) {
+    throw new Error(
+      `${AUDIT_EXPORT_SIGNING_KEY_ENV} must be 64 hex characters (32-byte Ed25519 seed).`,
+    );
+  }
+  if (!configured && env.NODE_ENV === "production") {
+    throw new Error(
+      `${AUDIT_EXPORT_SIGNING_KEY_ENV} environment variable is required in production.`,
+    );
+  }
+  const seed = configured ? Buffer.from(raw!, "hex") : DEV_SIGNING_SEED;
+  const privateKey = createPrivateKey({
+    key: Buffer.concat([ED25519_PKCS8_PREFIX, seed]),
+    format: "der",
+    type: "pkcs8",
+  });
+  const spki = createPublicKey(privateKey).export({ format: "der", type: "spki" });
+  return {
+    privateKey,
+    publicKeySpki: spki.toString("base64"),
+    keyId: createHash("sha256").update(spki).digest("hex").slice(0, 16),
+    mode: configured ? "configured" : "development",
+  };
+}
+
+export interface AuditExportSignature {
+  algorithm: "Ed25519";
+  keyId: string;
+  /** DER SubjectPublicKeyInfo, base64. */
+  publicKey: string;
+  mode: "configured" | "development";
+  /** What was signed: canonical JSON (sorted keys) of the export without `signature`. */
+  signedContent: "canonicalJson(export without signature)";
+  value: string;
+}
+
+/** Verifies an export against the public key it carries (or a pinned one). */
+export function verifyAuditExportSignature(
+  exported: AuditExport,
+  pinnedPublicKeySpki?: string,
+): boolean {
+  const { signature, ...unsigned } = exported;
+  if (signature?.algorithm !== "Ed25519") return false;
+  if (pinnedPublicKeySpki && pinnedPublicKeySpki !== signature.publicKey) return false;
+  const publicKey = createPublicKey({
+    key: Buffer.from(signature.publicKey, "base64"),
+    format: "der",
+    type: "spki",
+  });
+  return verify(
+    null,
+    Buffer.from(canonicalJson(unsigned), "utf8"),
+    publicKey,
+    Buffer.from(signature.value, "base64"),
+  );
+}
+
 export interface AuditExport {
   format: typeof AUDIT_EXPORT_FORMAT;
   generatedAt: string;
@@ -364,6 +456,7 @@ export interface AuditExport {
   eventCount: number;
   truncated: boolean;
   events: AuditExportEvent[];
+  signature: AuditExportSignature;
 }
 
 /**
@@ -379,8 +472,10 @@ export async function exportAuditTrail(
     from?: Date | null;
     to?: Date | null;
   },
-  deps?: AuditChainDeps,
+  deps?: AuditChainDeps & { env?: NodeJS.ProcessEnv },
 ): Promise<AuditExport> {
+  // Resolve the key first: production without a key fails before any work.
+  const signingKey = getAuditExportSigningKey(deps?.env);
   const db = await getDb(deps);
   const now = deps?.now?.() ?? new Date();
   const depositRequestId = input.depositRequestId?.trim() || null;
@@ -431,10 +526,11 @@ export async function exportAuditTrail(
       chainOk: verification.ok,
       headSequence: verification.headSequence,
       headHash: verification.headHash,
+      signingKeyId: signingKey.keyId,
     },
   });
 
-  return {
+  const unsigned: Omit<AuditExport, "signature"> = {
     format: AUDIT_EXPORT_FORMAT,
     generatedAt: now.toISOString(),
     filter,
@@ -449,5 +545,20 @@ export async function exportAuditTrail(
     eventCount: events.length,
     truncated,
     events,
+  };
+  return {
+    ...unsigned,
+    signature: {
+      algorithm: "Ed25519",
+      keyId: signingKey.keyId,
+      publicKey: signingKey.publicKeySpki,
+      mode: signingKey.mode,
+      signedContent: "canonicalJson(export without signature)",
+      value: sign(
+        null,
+        Buffer.from(canonicalJson(unsigned), "utf8"),
+        signingKey.privateKey,
+      ).toString("base64"),
+    },
   };
 }

@@ -6,11 +6,13 @@ import {
   EvidenceValidationError,
   buildEvidenceStorageKey,
   canActorAccessDeposit,
+  confirmEvidenceUpload,
   createPresignedStorageUrl,
   createPresignedEvidenceUpload,
   getEvidenceActor,
   validateEvidenceUploadInput,
   verifyStoredEvidence,
+  type EvidenceConfirmRow,
 } from "../server/storage/presigned-s3.ts";
 import { createHash } from "node:crypto";
 
@@ -89,15 +91,18 @@ test("getEvidenceActor ignores spoofed x-actor-* headers without a signed sessio
   }
 });
 
-test("createPresignedEvidenceUpload signs content-length and sha256 checksum into the PUT", () => {
+test("createPresignedEvidenceUpload signs content-type, content-length and sha256 checksum into the PUT", () => {
   const now = new Date("2026-12-04T08:00:00.000Z");
-  const upload = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", sizeBytes: 1024, sha256Hash: HASH, now, config: CFG });
+  const upload = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", mimeType: "image/png", sizeBytes: 1024, sha256Hash: HASH, now, config: CFG });
   const parsed = new URL(upload.url);
-  assert.equal(parsed.searchParams.get("X-Amz-SignedHeaders"), "content-length;host;x-amz-checksum-sha256");
+  assert.equal(parsed.searchParams.get("X-Amz-SignedHeaders"), "content-length;content-type;host;x-amz-checksum-sha256");
+  assert.equal(upload.headers["content-type"], "image/png");
   assert.equal(upload.headers["content-length"], "1024");
   assert.equal(upload.headers["x-amz-checksum-sha256"], Buffer.from(HASH, "hex").toString("base64"));
-  const other = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", sizeBytes: 1024, sha256Hash: "b".repeat(64), now, config: CFG });
+  const other = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", mimeType: "image/png", sizeBytes: 1024, sha256Hash: "b".repeat(64), now, config: CFG });
   assert.notEqual(parsed.searchParams.get("X-Amz-Signature"), new URL(other.url).searchParams.get("X-Amz-Signature"));
+  const otherType = createPresignedEvidenceUpload({ key: "deposits/dep_1/test.png", mimeType: "application/pdf", sizeBytes: 1024, sha256Hash: HASH, now, config: CFG });
+  assert.notEqual(parsed.searchParams.get("X-Amz-Signature"), new URL(otherType.url).searchParams.get("X-Amz-Signature"));
 });
 
 test("verifyStoredEvidence accepts the exact object and rejects altered or missing objects", async () => {
@@ -112,4 +117,86 @@ test("verifyStoredEvidence accepts the exact object and rejects altered or missi
   assert.equal(truncated.ok ? null : truncated.reason, "SIZE_MISMATCH");
   const missing = await verifyStoredEvidence(record, { fetchFn: serve(null), config: CFG });
   assert.equal(missing.ok ? null : missing.reason, "OBJECT_NOT_FOUND");
+});
+
+function createConfirmStore(seed: Partial<EvidenceConfirmRow> = {}) {
+  const row: EvidenceConfirmRow = {
+    id: "ev_1",
+    depositRequestId: "dep_1",
+    uploaderId: "guest_1",
+    stage: "CHECKOUT_CLAIM",
+    storageKey: "deposits/dep_1/evidence/checkout_claim/x.png",
+    sizeBytes: 5,
+    sha256Hash: "a".repeat(64),
+    verifiedAt: null,
+    verificationFailedAt: null,
+    ...seed,
+  };
+  const rows = new Map([[row.id, row]]);
+  const audits: Array<Record<string, unknown>> = [];
+  // No `delete`: a failed confirmation must never remove the row.
+  const db = {
+    evidenceFile: {
+      findUnique: async ({ where }: { where: { id: string } }) => (rows.get(where.id) ? { ...rows.get(where.id)! } : null),
+      update: async ({ where, data }: { where: { id: string }; data: Partial<EvidenceConfirmRow> & { verificationFailureReason?: string } }) => {
+        const updated = { ...rows.get(where.id)!, ...data };
+        rows.set(where.id, updated);
+        return updated;
+      },
+    },
+    auditEvent: { create: async ({ data }: { data: Record<string, unknown> }) => { audits.push(data); return data; } },
+  };
+  return { db, rows, audits };
+}
+
+const NOW = new Date("2026-12-07T12:00:00.000Z");
+
+test("confirmEvidenceUpload marks a mismatched object as failed, audits it and keeps the row", async () => {
+  const store = createConfirmStore();
+  let verifyCalls = 0;
+  const verify = async () => {
+    verifyCalls += 1;
+    return { ok: false as const, reason: "HASH_MISMATCH" as const, actualSha256: "b".repeat(64), actualSize: 5 };
+  };
+  const result = await confirmEvidenceUpload({ evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" }, { db: store.db, verify, now: () => NOW });
+  assert.deepEqual(result, { status: 422, error: "Stored evidence does not match the declared file.", reason: "HASH_MISMATCH" });
+  const row = store.rows.get("ev_1") as EvidenceConfirmRow & { verificationFailureReason?: string };
+  assert.ok(row, "row must not be deleted");
+  assert.equal(row.verifiedAt, null);
+  assert.equal(row.verificationFailedAt?.toISOString(), NOW.toISOString());
+  assert.equal(row.verificationFailureReason, "HASH_MISMATCH");
+  assert.equal(store.audits.length, 1);
+  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFICATION_FAILED");
+  assert.equal((store.audits[0].metadata as Record<string, unknown>).actualSha256, "b".repeat(64));
+
+  // A failed upload is final: retrying does not re-verify or flip it to verified.
+  const retry = await confirmEvidenceUpload({ evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" }, { db: store.db, verify, now: () => NOW });
+  assert.equal(retry.status, 422);
+  assert.equal(verifyCalls, 1);
+});
+
+test("confirmEvidenceUpload leaves a missing object retryable and verifies a matching one", async () => {
+  const store = createConfirmStore();
+  const missing = await confirmEvidenceUpload(
+    { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+    { db: store.db, verify: async () => ({ ok: false, reason: "OBJECT_NOT_FOUND" }), now: () => NOW },
+  );
+  assert.equal(missing.status, 422);
+  assert.equal(store.rows.get("ev_1")?.verificationFailedAt, null);
+  assert.equal(store.audits.length, 0);
+
+  const ok = await confirmEvidenceUpload(
+    { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+    { db: store.db, verify: async () => ({ ok: true, actualSha256: "a".repeat(64), actualSize: 5 }), now: () => NOW },
+  );
+  assert.deepEqual(ok, { status: 200, evidenceId: "ev_1", verifiedAt: NOW });
+  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFIED");
+  assert.equal((store.audits[0].metadata as Record<string, unknown>).sha256, "a".repeat(64));
+});
+
+test("confirmEvidenceUpload only lets the uploader confirm", async () => {
+  const store = createConfirmStore();
+  const result = await confirmEvidenceUpload({ evidenceId: "ev_1", actorId: "host_1", actorRole: "HOST" }, { db: store.db, verify: async () => { throw new Error("must not verify"); } });
+  assert.equal(result.status, 403);
+  assert.equal((await confirmEvidenceUpload({ evidenceId: "nope", actorId: "guest_1", actorRole: "GUEST" }, { db: store.db })).status, 404);
 });
