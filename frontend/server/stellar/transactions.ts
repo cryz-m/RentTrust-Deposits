@@ -62,6 +62,14 @@ export function buildFeeBumpXdr(innerSignedXdr: string, sponsor: Keypair, maxFee
 /**
  * Unsigned transaction where `sponsor` pays the reserves for the target account (created with 0 XLM
  * when missing) and its USDC trustline. Must be signed by both the sponsor and the target.
+ *
+ * `baseFeeStroops` defaults to 100_000 per operation. Testnet surge pricing has pushed the p90 fee
+ * near 95_722 stroops, so the old 1_000 stroop default was rejected with `tx_insufficient_fee` for
+ * this 4-operation onboarding envelope. It stays configurable for callers that need another cap.
+ *
+ * A created account starts with 1 XLM (paid by the sponsor), not 0: the host must be able to pay the
+ * network fee when the deploy goes through the Trustless Work helper, which only accepts the inner
+ * signed transaction (and whose indexer only records escrows it submitted itself).
  */
 export function buildSponsoredOnboardingXdr(input: {
   sponsorPublicKey: string;
@@ -72,11 +80,11 @@ export function buildSponsoredOnboardingXdr(input: {
   baseFeeStroops?: number;
 }): string {
   const builder = new TransactionBuilder(new Account(input.sponsorPublicKey, input.sponsorSequence), {
-    fee: String(input.baseFeeStroops ?? 1_000),
+    fee: String(input.baseFeeStroops ?? 100_000),
     networkPassphrase: getNetworkPassphrase(),
   })
     .addOperation(Operation.beginSponsoringFutureReserves({ sponsoredId: input.targetPublicKey }));
-  if (input.createAccount) builder.addOperation(Operation.createAccount({ destination: input.targetPublicKey, startingBalance: "0" }));
+  if (input.createAccount) builder.addOperation(Operation.createAccount({ destination: input.targetPublicKey, startingBalance: "1" }));
   return builder
     .addOperation(Operation.changeTrust({ asset: input.asset ?? getUsdcAsset(), source: input.targetPublicKey }))
     .addOperation(Operation.endSponsoringFutureReserves({ source: input.targetPublicKey }))

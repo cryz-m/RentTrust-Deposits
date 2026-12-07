@@ -136,6 +136,8 @@ test("Testnet scenario 4: partial claim -> guest disputes -> mediator split", { 
   await store.user.create({ data: { id: "med_1", email: "mediator@renttrust.test", role: "ADMIN_MEDIATOR" } });
   await proposePartialClaim({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST", category: "KEYS", claimedAmount: AMOUNT / 2, reason: "Lost key", evidenceFileIds: await verifiedEvidence(store, depositId, "host_1", "HOST") }, { db: store });
   await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "DISPUTE", note: "Key was in the lockbox" }, deps);
+  // #97 scopes mediator actions to the assigned case; the fixture must assign the mediator explicitly.
+  await store.depositRequest.update({ where: { id: depositId }, data: { assignedMediatorId: "med_1" } });
   const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: AMOUNT * 0.3, guestAmount: AMOUNT * 0.7, justification: "Shared responsibility" }, deps);
   await expectOnChain(resolved.releaseTxHash, "mediated-split");
 });

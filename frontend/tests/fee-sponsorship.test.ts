@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Account, FeeBumpTransaction, Keypair, Networks, Operation, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
 import { StellarConfigurationError, checkSponsorXlmBalance, sponsorAccountAndUsdcTrustline, wrapFeeBumpTransaction } from "../server/stellar/sponsor.ts";
+import { buildSponsoredOnboardingXdr } from "../server/stellar/transactions.ts";
 
 const hex = (h: Uint8Array) => Buffer.from(h).toString("hex");
 /** Raw 64-byte Ed25519 signature from a DecoratedSignature (hint + length-prefixed bytes). */
@@ -43,8 +44,30 @@ test("wrapFeeBumpTransaction builds a real FeeBumpTransaction paid and signed by
   });
 });
 
-test("wrapFeeBumpTransaction rejects garbage and unsigned envelopes", async () => {
+test("sponsored onboarding defaults to a 100_000 stroop base fee, above Testnet p90 surge", () => {
+  const xdr = buildSponsoredOnboardingXdr({ sponsorPublicKey: SPONSOR.publicKey(), sponsorSequence: "1", targetPublicKey: USER.publicKey(), createAccount: true });
+  const tx = TransactionBuilder.fromXDR(xdr, Networks.TESTNET) as Transaction;
+  assert.equal(tx.operations.length, 4, "begin sponsoring, createAccount, changeTrust, end sponsoring");
+  assert.equal(tx.source, SPONSOR.publicKey(), "the sponsor pays the fee and the 1 XLM starting balance");
+  assert.equal(Number((tx.operations[1] as Operation.CreateAccount).startingBalance), 1, "a created host starts with 1 XLM");
+  assert.equal(Number(tx.fee), 100_000 * 4, "fee is per operation and must clear the ~95_722 stroop p90 surge");
+  const custom = TransactionBuilder.fromXDR(
+    buildSponsoredOnboardingXdr({ sponsorPublicKey: SPONSOR.publicKey(), sponsorSequence: "1", targetPublicKey: USER.publicKey(), createAccount: false, baseFeeStroops: 7_500 }),
+    Networks.TESTNET,
+  ) as Transaction;
+  assert.equal(Number(custom.fee), 7_500 * custom.operations.length, "the base fee stays configurable");
+});
+
+test("wrapFeeBumpTransaction defaults to a 1_000_000 stroop ceiling for surge pricing", async () => {
   await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
+    const res = await wrapFeeBumpTransaction({ innerXdr: signedInner().toXDR() });
+    assert.equal(res.maxFeeStroops, 1_000_000);
+    const bump = TransactionBuilder.fromXDR(res.feeBumpXdr, Networks.TESTNET) as FeeBumpTransaction;
+    assert.equal(Number(bump.fee), 1_000_000, "the cap covers the inner operation plus the fee-bump itself");
+  });
+});
+
+test("wrapFeeBumpTransaction rejects garbage and unsigned envelopes", async () => {  await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
     await assert.rejects(() => wrapFeeBumpTransaction({ innerXdr: Buffer.from("not-a-tx").toString("base64") }));
     const unsigned = new TransactionBuilder(new Account(USER.publicKey(), "1"), { fee: "100", networkPassphrase: Networks.TESTNET })
       .addOperation(Operation.bumpSequence({ bumpTo: "2" })).setTimeout(30).build();
@@ -79,7 +102,7 @@ function horizon(state: { target: { sequence: string; balances: unknown[] } | nu
   }) as typeof fetch;
 }
 
-test("sponsorAccountAndUsdcTrustline submits begin-sponsoring / createAccount(0) / changeTrust / end, signed by both", async () => {
+test("sponsorAccountAndUsdcTrustline submits begin-sponsoring / createAccount(1) / changeTrust / end, signed by both", async () => {
   await withEnv({ STELLAR_SPONSOR_SECRET_KEY: SPONSOR.secret() }, async () => {
     const submitted: string[] = [];
     const res = await sponsorAccountAndUsdcTrustline({
@@ -93,7 +116,7 @@ test("sponsorAccountAndUsdcTrustline submits begin-sponsoring / createAccount(0)
     assert.equal(tx.source, SPONSOR.publicKey());
     assert.deepEqual(tx.operations.map((o) => o.type), ["beginSponsoringFutureReserves", "createAccount", "changeTrust", "endSponsoringFutureReserves"]);
     const create = tx.operations[1] as Operation.CreateAccount;
-    assert.equal(Number(create.startingBalance), 0);
+    assert.equal(Number(create.startingBalance), 1, "the host needs XLM to pay the TW-helper deploy fee");
     const trust = tx.operations[2] as Operation.ChangeTrust;
     assert.equal(trust.source, USER.publicKey());
     assert.equal("issuer" in trust.line ? trust.line.issuer : "", USDC_ISSUER);

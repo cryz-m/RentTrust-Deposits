@@ -103,12 +103,17 @@ export async function sponsorAccountAndUsdcTrustline(input: {
  * Wraps a signed inner transaction so the sponsor pays the network fee. Returns the real envelope and
  * its hash; submission is the caller's job. Without a sponsor (non-production only) the inner
  * envelope is returned unchanged and `mode` says so — nothing is faked.
+ *
+ * `maxFeeStroops` defaults to 1_000_000 stroops (0.1 XLM) across all operations. Testnet surge
+ * pricing has reached ~95_722 stroops per operation, so the old 100_000 cap could produce
+ * `tx_insufficient_fee` on surges. The cap is a ceiling, not a charge: Horizon only collects the
+ * current surge price, but a compromised or buggy caller could make the sponsor pay up to this cap.
  */
 export async function wrapFeeBumpTransaction(input: {
   innerXdr: string;
   maxFeeStroops?: number;
 }): Promise<{ feeBumpXdr: string; txHash: string; sponsorPublicKey: string | null; maxFeeStroops: number; mode: "sponsored" | "unsponsored" }> {
-  const maxFeeStroops = input.maxFeeStroops ?? 100_000;
+  const maxFeeStroops = input.maxFeeStroops ?? 1_000_000;
   if (!Number.isInteger(maxFeeStroops) || maxFeeStroops <= 0) throw new Error("maxFeeStroops must be a positive integer.");
   parseTransactionXdr(input.innerXdr);
 

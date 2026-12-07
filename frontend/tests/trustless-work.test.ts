@@ -92,7 +92,10 @@ test("getEscrow reads /helper/get-escrow-by-contract-ids and parses balance and 
     fetchFn: (async (u: string) => { url = String(u); return Response.json([{ contractId: "C1", balance: 250, flags: { disputed: true } }]); }) as typeof fetch,
   });
   const state = await tw.getEscrow({ depositId: "d", contractId: "C1" });
-  assert.match(url, /\/helper\/get-escrow-by-contract-ids\?contractIds=C1/);
+  const params = new URL(url).searchParams;
+  assert.equal(params.get("contractIds[]"), "C1", "TW v1 requires an array-style contractIds key");
+  assert.equal(params.get("contractIds"), null, "the bare contractIds key is rejected by TW");
+  assert.equal(params.get("validateOnChain"), "true");
   assert.equal(state.balance, 250);
   assert.equal(state.flags.disputed, true);
 

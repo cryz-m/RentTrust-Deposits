@@ -7,8 +7,9 @@ type Party = { id: string; email: string };
 /**
  * Splits a funded escrow between host and guest on-chain.
  * 1. Opens the dispute (signed by `opener`) unless it is already open — resolve requires it.
- * 2. Reads the live escrow balance; v1 distributions must total the balance net of fees.
- * 3. Resolves with a `{ address, amount }[]` array signed by the platform dispute resolver.
+ * 2. Reads the live escrow balance; v1 distributions must total the current (gross) balance.
+ * 3. Resolves with a `{ address, amount }[]` array signed by the platform dispute resolver; fees are
+ *    deducted on-chain from those gross allocations.
  */
 export async function resolveEscrowSplit(
   input: {
@@ -40,10 +41,11 @@ export async function resolveEscrowSplit(
 
   const hostAddress = await tx.ensureWallet(input.host.id, input.host.email);
   const guestAddress = await tx.ensureWallet(input.guest.id, input.guest.email);
-  // The API rejects zero amounts, so a party with nothing to receive is left out.
+  // The API rejects zero amounts, so a party with nothing to receive is left out. Gross amounts: the
+  // contract requires this array to total the current escrow balance, then deducts fees on-chain.
   const distributions: Distribution[] = [
-    { address: hostAddress, amount: split.hostNet },
-    { address: guestAddress, amount: split.guestNet },
+    { address: hostAddress, amount: split.hostDistribution },
+    { address: guestAddress, amount: split.guestDistribution },
   ].filter((d) => d.amount > 0);
 
   const resolved = await tw.resolveDispute({ depositId: input.depositId, contractId: input.contractId, disputeResolver: tx.platformPublicKey("disputeResolver"), distributions });
@@ -56,6 +58,8 @@ export async function resolveEscrowSplit(
     guestAddress,
     hostNet: split.hostNet,
     guestNet: split.guestNet,
+    hostDistribution: split.hostDistribution,
+    guestDistribution: split.guestDistribution,
     feesWithheld: Math.round((balance - split.distributable) * 1e6) / 1e6,
   };
 }
