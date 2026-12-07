@@ -184,3 +184,9 @@ test("approval email links the guest to the shareable /d/ deposit page", async (
   assert.match(mail.html, /\/d\/casa-playa-1/);
   assert.match(mail.subject, /Casa Playa/);
 });
+
+test("catalog exposes the gallery photos of a public property", async () => {
+  const description = JSON.stringify({ summary: "Frente al mar", photoUrl: "https://x/a.jpg", galleryPhotos: ["https://x/a.jpg", "https://x/b.jpg"] });
+  const found = await getPublicProperty("prop_1", catalogHarness([property({ description })]));
+  assert.deepEqual(found?.metadata, { summary: "Frente al mar", photoUrl: "https://x/a.jpg", galleryPhotos: ["https://x/a.jpg", "https://x/b.jpg"] });
+});

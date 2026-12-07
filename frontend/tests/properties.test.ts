@@ -114,3 +114,8 @@ test("accessibility fields are created, exposed, and editable by the host", asyn
     (e: unknown) => e instanceof PropertyServiceError && e.status === 400,
   );
 });
+
+test("metadata keeps a cleaned galleryPhotos list", () => {
+  const raw = serializePropertyDescription({ photoUrl: "https://ex.com/a.jpg", galleryPhotos: ["https://ex.com/a.jpg", " ", "https://ex.com/b.jpg"] });
+  assert.deepEqual(parsePropertyDescription(raw), { photoUrl: "https://ex.com/a.jpg", galleryPhotos: ["https://ex.com/a.jpg", "https://ex.com/b.jpg"] });
+});
