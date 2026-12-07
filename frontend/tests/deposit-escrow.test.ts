@@ -1,18 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
+import type { OnboardingPropertySnapshot } from "../lib/property-onboarding.ts";
 import { TrustlessWorkClient } from "../lib/trustless-work.ts";
 import { EscrowServiceError, deployDepositEscrow, fundDepositEscrow, type EscrowDeps } from "../server/deposits/escrow.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
+import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
-function createHarness(status: DepositStatus = "DRAFT", withEscrow = false) {
+function createHarness(
+  status: DepositStatus = "DRAFT",
+  withEscrow = false,
+  property: OnboardingPropertySnapshot & { name: string } = { name: "Villa Azul", ...completeOnboarding() },
+) {
   const auditEvents: Array<Record<string, unknown>> = [];
   const tw = createEscrowTestDeps();
   const deposit = {
     id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250.000000", currency: "USDC", status,
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
-    property: { name: "Villa Azul" },
+    property,
     escrowRecord: withEscrow ? { id: "esc_1", depositRequestId: "dep_1", contractId: "CESCROWTEST", engagementId: "rt_dep_1", deployTxHash: "tx_deploy", fundTxHash: null } : null,
   };
   let upserted: Record<string, unknown> | null = null;
@@ -123,4 +129,28 @@ test("fundDepositEscrow skips Horizon verification for simulated transactions", 
   const res = await fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, simulated);
   assert.match(String(res.escrow.fundTxHash), /^[a-f0-9]{64}$/);
   assert.equal(auditEvents[0].toStatus, "FUNDED");
+});
+
+test("deploying and funding are blocked when the host onboarding gate is incomplete", async () => {
+  const { deps } = createHarness("DRAFT", false, {
+    name: "Villa Azul",
+    ictVerificationStatus: "NOT_SUBMITTED",
+    swornDeclarationAcceptedAt: null,
+    documents: [],
+  });
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deps),
+    (error: unknown) => error instanceof EscrowServiceError && error.status === 422 && /onboarding is incomplete/i.test(error.message),
+  );
+
+  const { deps: fundDeps } = createHarness("PENDING_FUND", true, {
+    name: "Villa Azul",
+    ictVerificationStatus: "NOT_SUBMITTED",
+    swornDeclarationAcceptedAt: null,
+    documents: [],
+  });
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, fundDeps),
+    (error: unknown) => error instanceof EscrowServiceError && error.status === 422 && /onboarding is incomplete/i.test(error.message),
+  );
 });

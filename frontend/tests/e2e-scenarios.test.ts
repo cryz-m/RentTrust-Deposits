@@ -10,6 +10,7 @@ import { cancelDepositBeforeCheckIn, extendDepositDates } from "../server/deposi
 import { resolveDisputeSplit } from "../server/deposits/mediation.ts";
 import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
 import { createE2EDeps } from "./helpers/e2e-harness.ts";
+import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
 async function setupFundedDeposit(amount = 250, reviewWindowHours = 48) {
   const e2e = createE2EDeps();
@@ -17,7 +18,7 @@ async function setupFundedDeposit(amount = 250, reviewWindowHours = 48) {
   await store.user.create({ data: { id: "host_1", email: "host@renttrust.cr", role: "HOST" } });
   await store.user.create({ data: { id: "guest_1", email: "guest@renttrust.cr", role: "GUEST" } });
   await store.user.create({ data: { id: "med_1", email: "mediator@renttrust.cr", role: "ADMIN_MEDIATOR" } });
-  await store.property.create({ data: { id: "prop_1", hostId: "host_1", name: "Casa Tamarindo", reviewWindowHours, currency: "USDC", isActive: true } });
+  await store.property.create({ data: { id: "prop_1", hostId: "host_1", name: "Casa Tamarindo", reviewWindowHours, currency: "USDC", isActive: true, ...completeOnboarding() } });
 
   const checkInAt = new Date(Date.now() + 86_400_000);
   const checkoutAt = new Date(Date.now() + 4 * 86_400_000);

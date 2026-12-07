@@ -1,21 +1,29 @@
 import { randomBytes } from "node:crypto";
+import {
+  evaluatePropertyOnboarding,
+  formatOnboardingBlockers,
+  type OnboardingPropertySnapshot,
+} from "../../lib/property-onboarding.ts";
+import { classifyStayLength } from "./stay-policy.ts";
 
 export interface CreateDepositInput {
   propertyId?: unknown; guestEmail?: unknown; guestName?: unknown; reservationCode?: unknown;
   amount?: unknown; checkInAt?: unknown; checkoutAt?: unknown; notes?: unknown;
 }
-export interface DepositPropertyRow {
+export interface DepositPropertyRow extends OnboardingPropertySnapshot {
   id: string; hostId: string; name: string; currency: string; reviewWindowHours: number; isActive: boolean;
 }
 export interface DepositRequestRow {
   id: string; publicSlug: string; propertyId: string; hostId: string; guestEmail: string;
   guestName: string | null; reservationCode: string | null; amount: unknown; currency: string; status: string;
   checkInAt: Date | string; checkoutAt: Date | string; reviewDeadlineAt: Date | string | null;
-  createdAt?: Date | string; [key: string]: unknown;
+  stayLengthDays?: number; stayReviewStatus?: string; createdAt?: Date | string; [key: string]: unknown;
 }
 export interface DepositCreateDeps {
   db?: {
-    property: { findUnique(args: { where: { id: string } }): Promise<DepositPropertyRow | null> };
+    property: {
+      findUnique(args: { where: { id: string }; include?: { documents: true } }): Promise<DepositPropertyRow | null>;
+    };
     depositRequest: {
       create(args: { data: Record<string, unknown> }): Promise<DepositRequestRow>;
       findMany(args: {
@@ -61,12 +69,22 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
   const checkInAt = parseDate(input.checkInAt, "check-in");
   const checkoutAt = parseDate(input.checkoutAt, "check-out");
   if (checkInAt.getTime() >= checkoutAt.getTime()) throw new DepositCreateError("Check-out must be after check-in.", 400);
+  const stay = classifyStayLength(checkInAt, checkoutAt);
+  if (stay.blocked) throw new DepositCreateError(stay.message ?? "Stay length is not allowed.", 422);
 
   const db = await getDb(deps);
-  const property = await db.property.findUnique({ where: { id: propertyId } });
+  const property = await db.property.findUnique({ where: { id: propertyId }, include: { documents: true } });
   if (!property) throw new DepositCreateError("Property not found.", 404);
   if (property.hostId !== hostId) throw new DepositCreateError("Forbidden.", 403);
   if (!property.isActive) throw new DepositCreateError("Property is inactive.", 400);
+
+  const onboarding = evaluatePropertyOnboarding(property);
+  if (!onboarding.ready) {
+    throw new DepositCreateError(
+      `Host onboarding is incomplete. ${formatOnboardingBlockers(onboarding)}`,
+      422,
+    );
+  }
 
   const reviewDeadlineAt = new Date(checkoutAt.getTime() + property.reviewWindowHours * 3600_000);
   const publicSlug = generatePublicSlug(property.name);
@@ -75,12 +93,20 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
       publicSlug, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
       reservationCode: cleanOptional(input.reservationCode), amount, currency: property.currency,
       status: "PENDING_FUND", checkInAt, checkoutAt, reviewDeadlineAt, notes: cleanOptional(input.notes),
+      stayLengthDays: stay.days,
+      stayReviewStatus: stay.reviewRequired ? "PENDING_REVIEW" : "NOT_REQUIRED",
     },
   });
   await db.auditEvent.create({
     data: {
       depositRequestId: deposit.id, actorId: hostId, actorRole: "HOST", eventType: "DEPOSIT_LINK_CREATED",
-      toStatus: "PENDING_FUND", metadata: { publicSlug, propertyId: property.id, amount },
+      toStatus: "PENDING_FUND",
+      metadata: {
+        publicSlug, propertyId: property.id, amount,
+        stayLengthDays: stay.days,
+        stayClassification: stay.classification,
+        stayReviewStatus: stay.reviewRequired ? "PENDING_REVIEW" : "NOT_REQUIRED",
+      },
     },
   });
   return deposit;

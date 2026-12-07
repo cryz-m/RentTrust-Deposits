@@ -10,7 +10,8 @@ import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from
 
 interface PublicDepositData {
   id: string; publicSlug: string; status: string; amount: number; currency: string;
-  checkInAt: string; checkoutAt: string; guestName: string | null; guestEmail: string | null;
+  checkInAt: string; checkoutAt: string; stayLengthDays?: number; stayReviewStatus?: string;
+  guestName: string | null; guestEmail: string | null;
   checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
   reviewDeadlineAt?: string | null;
   arrivalEvidence?: ArrivalEvidenceItem[];
@@ -19,6 +20,7 @@ interface PublicDepositData {
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
   property: {
     name: string; address: string | null; reviewWindowHours: number; arrivalEvidenceWindowHours?: number;
+    accessibilityFeatures?: string[]; accessibilityNotes?: string | null;
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
 }
@@ -117,9 +119,30 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
             <div><p className="text-xs text-slate-500">Estadía</p><p className="mt-0.5 font-medium text-slate-800">{fmtDate(deposit.checkInAt)} – {fmtDate(deposit.checkoutAt)}</p></div>
           </div>
           <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">{formatAutoReturnWindow(property.reviewWindowHours)}</p>
+          {deposit.stayReviewStatus === "PENDING_REVIEW" && (
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800">
+              Estadía larga en revisión: el depósito no puede fondearse hasta que el equipo apruebe la estadía.
+            </p>
+          )}
+          {deposit.stayReviewStatus === "REJECTED" && (
+            <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+              La revisión de la estadía larga fue rechazada. Contacta al anfitrión.
+            </p>
+          )}
           {meta.coveredConcepts && meta.coveredConcepts.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
               {meta.coveredConcepts.map((item) => <span key={item} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">{item}</span>)}
+            </div>
+          )}
+          {((property.accessibilityFeatures?.length ?? 0) > 0 || property.accessibilityNotes) && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">Accesibilidad del alojamiento</p>
+              {(property.accessibilityFeatures?.length ?? 0) > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {property.accessibilityFeatures!.map((feature) => <span key={feature} className="rounded-full bg-white px-2.5 py-1 font-medium text-slate-700 ring-1 ring-slate-200">{feature}</span>)}
+                </div>
+              )}
+              {property.accessibilityNotes && <p className="mt-1.5">{property.accessibilityNotes}</p>}
             </div>
           )}
         </div>

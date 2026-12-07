@@ -18,6 +18,10 @@ function createHarness() {
         countryCode: String(data.countryCode ?? "CR"), currency: String(data.currency ?? "USDC"),
         defaultDepositAmount: data.defaultDepositAmount ?? null, reviewWindowHours: Number(data.reviewWindowHours),
         arrivalEvidenceWindowHours: Number(data.arrivalEvidenceWindowHours ?? 2), isActive: true,
+        accessibilityFeatures: Array.isArray(data.accessibilityFeatures) ? (data.accessibilityFeatures as string[]) : [],
+        accessibilityNotes: (data.accessibilityNotes as string | null) ?? null,
+        ictVerificationStatus: "NOT_SUBMITTED",
+        swornDeclarationAcceptedAt: null,
       };
       rows.push(rec);
       return rec;
@@ -84,4 +88,29 @@ test("hosts opt properties into the public catalog; other updates leave visibili
   await assert.rejects(() => updateHostProperty("host_1", created.id, { isPublic: "yes" }, deps), (e: unknown) => e instanceof PropertyServiceError && e.status === 400);
   await assert.rejects(() => updateHostProperty("host_2", created.id, { isPublic: false }, deps), (e: unknown) => e instanceof PropertyServiceError && e.status === 403);
   assert.equal(rows[0].isPublic, true);
+});
+
+test("accessibility fields are created, exposed, and editable by the host", async () => {
+  const { deps } = createHarness();
+  const created = await createHostProperty("host_1", {
+    name: "Casa Accesible",
+    type: "AIRBNB",
+    accessibilityFeatures: ["Rampa de acceso", "Baño adaptado", "Rampa de acceso"],
+    accessibilityNotes: "Ingreso sin escaleras.",
+  }, deps);
+  assert.deepEqual(created.accessibilityFeatures, ["Rampa de acceso", "Baño adaptado"]);
+  assert.equal(created.accessibilityNotes, "Ingreso sin escaleras.");
+  assert.equal(created.onboarding.ready, false);
+
+  const updated = await updateHostProperty("host_1", created.id, {
+    accessibilityFeatures: ["Ascensor"],
+    accessibilityNotes: "Ascensor hasta el segundo piso.",
+  }, deps);
+  assert.deepEqual(updated.accessibilityFeatures, ["Ascensor"]);
+  assert.equal(updated.accessibilityNotes, "Ascensor hasta el segundo piso.");
+
+  await assert.rejects(
+    () => createHostProperty("host_1", { name: "Inválida", type: "HOTEL", accessibilityFeatures: "rampa" }, deps),
+    (e: unknown) => e instanceof PropertyServiceError && e.status === 400,
+  );
 });

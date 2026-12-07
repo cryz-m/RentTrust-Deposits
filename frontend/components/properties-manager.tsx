@@ -2,6 +2,7 @@
 
 import { PROPERTY_TYPE_LABELS } from "@/lib/property-ui";
 import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
 import type { PropertyCurrency, PropertyDto, PropertyType } from "@/server/properties/service";
 
 const TYPE_LABELS: Record<PropertyType, string> = PROPERTY_TYPE_LABELS as Record<PropertyType, string>;
@@ -26,6 +27,8 @@ export function PropertiesManager() {
   const [address, setAddress] = useState("");
   const [summary, setSummary] = useState("");
   const [isPublic, setIsPublic] = useState(true);
+  const [accessibilityFeatures, setAccessibilityFeatures] = useState("");
+  const [accessibilityNotes, setAccessibilityNotes] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -55,7 +58,11 @@ export function PropertiesManager() {
       const res = await fetch("/api/properties", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, type, currency, address, defaultDepositAmount: depositAmount.trim() === "" ? null : Number(depositAmount), reviewWindowHours, metadata }),
+        body: JSON.stringify({
+          name, type, currency, address, defaultDepositAmount: depositAmount.trim() === "" ? null : Number(depositAmount), reviewWindowHours, metadata,
+          accessibilityFeatures: accessibilityFeatures.split(",").map((item) => item.trim()).filter(Boolean),
+          accessibilityNotes,
+        }),
       });
       const data = (await res.json()) as { property?: PropertyDto; error?: string };
       if (!res.ok || !data.property) return setError(data.error ?? "No pudimos crear la propiedad.");
@@ -67,6 +74,8 @@ export function PropertiesManager() {
       setDepositAmount("");
       setPhotoUrl("");
       setMasterPhotoUrl("");
+      setAccessibilityFeatures("");
+      setAccessibilityNotes("");
     } catch {
       setError("Error de conexión al guardar la propiedad.");
     } finally {
@@ -182,6 +191,14 @@ export function PropertiesManager() {
             URL de inventario maestro (opcional)
             <input type="url" value={masterPhotoUrl} onChange={(e) => setMasterPhotoUrl(e.target.value)} placeholder="https://..." className={INPUT_CLASS} />
           </label>
+          <label className="block text-sm font-medium text-slate-700">
+            Accesibilidad (características separadas por coma)
+            <input type="text" value={accessibilityFeatures} onChange={(e) => setAccessibilityFeatures(e.target.value)} placeholder="Rampa de acceso, baño adaptado" className={INPUT_CLASS} />
+          </label>
+          <label className="block text-sm font-medium text-slate-700">
+            Notas de accesibilidad (opcional)
+            <textarea value={accessibilityNotes} onChange={(e) => setAccessibilityNotes(e.target.value)} placeholder="Detalles de acceso para el huésped" className={`${INPUT_CLASS} min-h-[80px] py-2.5`} />
+          </label>
           <button type="submit" disabled={submitting} className="min-h-[44px] w-full rounded-xl bg-emerald-600 px-4 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60">
             {submitting ? "Guardando..." : "Guardar propiedad"}
           </button>
@@ -205,6 +222,14 @@ export function PropertiesManager() {
                   <p className="mt-1 text-sm text-slate-600">
                     Depósito sugerido: <span className="font-medium text-slate-900 tabular-nums">{property.defaultDepositAmount === null ? "Sin monto fijo" : `${property.currency} ${property.defaultDepositAmount.toLocaleString("es-CR", { maximumFractionDigits: 2 })}`}</span> · Revisión: <span className="font-medium text-slate-900">{property.reviewWindowHours}h</span>
                   </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${property.onboarding.ready ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>
+                      {property.onboarding.ready ? "Requisitos completos" : "Requisitos pendientes"}
+                    </span>
+                    <Link href="/dashboard/onboarding" className="text-xs font-medium text-emerald-700 underline">
+                      {property.onboarding.ready ? "Ver requisitos" : "Completar requisitos"}
+                    </Link>
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {property.isPublic && (
