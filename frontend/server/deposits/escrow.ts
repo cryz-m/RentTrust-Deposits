@@ -1,5 +1,6 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { TrustlessWorkApiError } from "../../lib/trustless-work.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
 import { StellarConfigurationError } from "../stellar/sponsor.ts";
@@ -30,7 +31,8 @@ export function getEscrowErrorStatus(error: unknown): { status: number; message:
 type DepositParty = { id: string; email: string; stellarPublicKey: string | null };
 type EscrowRecordData = { id: string; depositRequestId: string; contractId: string; engagementId: string; deployTxHash: string | null; fundTxHash: string | null; [key: string]: unknown };
 type DepositWithRelations = {
-  id: string; publicSlug: string; hostId: string; guestId: string | null; amount: unknown; currency: string; status: DepositStatus;
+  id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null;
+  amount: unknown; currency: string; status: DepositStatus;
   host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: { name: string } | null;
 };
 
@@ -53,7 +55,9 @@ async function resolveCtx(depositRequestId: string, actorId: string, actorRole: 
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EscrowDeps["db"]>);
   const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true, property: true } });
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
-  const allowed = actorRole === "ADMIN_MEDIATOR" || (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
+  const allowed = actorRole === "ADMIN_MEDIATOR"
+    ? isAdminAssignedToCase(actorId, deposit.assignedMediatorId)
+    : (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
   if (!allowed) throw new EscrowServiceError("Forbidden.", 403);
   return {
     db, deposit,

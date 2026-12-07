@@ -1,5 +1,6 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import type { EscrowFeeBreakdown } from "../../lib/escrow-fees.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
@@ -13,7 +14,7 @@ type EscrowData = {
 };
 type CancelDeposit = ReleasableDeposit;
 type ExtendDeposit = {
-  id: string; hostId: string; status: DepositStatus; checkoutAt: Date;
+  id: string; hostId: string; assignedMediatorId?: string | null; status: DepositStatus; checkoutAt: Date;
   property: { reviewWindowHours: number };
 };
 
@@ -45,7 +46,9 @@ export async function cancelDepositBeforeCheckIn(
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<LifecycleDeps["db"]>);
   const deposit = (await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true } })) as CancelDeposit | null;
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
-  const authorized = actorRole === "ADMIN_MEDIATOR" || (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
+  const authorized = actorRole === "ADMIN_MEDIATOR"
+    ? isAdminAssignedToCase(actorId, deposit.assignedMediatorId)
+    : (actorRole === "HOST" && deposit.hostId === actorId) || (actorRole === "GUEST" && deposit.guestId === actorId);
   if (!authorized) throw new EscrowServiceError("Forbidden.", 403);
   if (!CANCELLABLE.includes(deposit.status) || !canTransitionDepositStatus(deposit.status, "CANCELLED")) {
     throw new EscrowServiceError(`Cannot cancel deposit in status ${deposit.status}.`, 409);
@@ -85,7 +88,10 @@ export async function extendDepositDates(
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<LifecycleDeps["db"]>);
   const deposit = (await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { property: true } })) as ExtendDeposit | null;
   if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
-  if (actorRole !== "ADMIN_MEDIATOR" && !(actorRole === "HOST" && deposit.hostId === actorId)) throw new EscrowServiceError("Forbidden.", 403);
+  const authorized = actorRole === "ADMIN_MEDIATOR"
+    ? isAdminAssignedToCase(actorId, deposit.assignedMediatorId)
+    : actorRole === "HOST" && deposit.hostId === actorId;
+  if (!authorized) throw new EscrowServiceError("Forbidden.", 403);
   if (!EXTENDABLE.includes(deposit.status)) throw new EscrowServiceError(`Cannot extend stay in status ${deposit.status}.`, 409);
   if (newCheckoutAt.getTime() <= deposit.checkoutAt.getTime()) throw new EscrowServiceError("newCheckoutAt must be strictly greater than current checkoutAt.", 400);
 

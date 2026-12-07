@@ -1,4 +1,5 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 
@@ -23,7 +24,7 @@ export interface ArrivalWindowState {
 }
 
 type ArrivalDepositRow = {
-  id: string; hostId: string; guestId: string | null; status: DepositStatus;
+  id: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; status: DepositStatus;
   checkInAt: Date; checkedInAt: Date | null; arrivalEvidenceEndsAt: Date | null;
   guestEmail?: string; publicSlug?: string;
   property?: { arrivalEvidenceWindowHours: number; name?: string } | null;
@@ -62,6 +63,7 @@ export async function recordArrivalCheckIn(
     if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
     if (actorRole === "HOST" && deposit.hostId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
     if (actorRole === "GUEST" && deposit.guestId && deposit.guestId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
+    if (actorRole === "ADMIN_MEDIATOR" && !isAdminAssignedToCase(actorId, deposit.assignedMediatorId)) throw new EscrowServiceError("Forbidden.", 403);
     if (deposit.status === "CHECKED_IN") return { deposit, alreadyCheckedIn: true };
     if (deposit.status !== "FUNDED") throw new EscrowServiceError(`Cannot check in deposit in status ${deposit.status}.`, 409);
     notice = { guestEmail: deposit.guestEmail, publicSlug: deposit.publicSlug, propertyName: deposit.property?.name };

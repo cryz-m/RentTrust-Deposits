@@ -1,4 +1,5 @@
 import { createHmac, createHash, randomUUID } from "node:crypto";
+import { canActorAccessCase } from "../auth/case-access.ts";
 import { getSessionFromRequest } from "../auth/session.ts";
 
 export const ALLOWED_EVIDENCE_MIME_TYPES = ["image/jpeg", "image/png", "image/webp", "application/pdf"] as const;
@@ -154,8 +155,9 @@ export function getEvidenceActor(request: Request): EvidenceActor | null {
   return session ? { id: session.userId, role: session.role, email: session.email } : null;
 }
 
-export function canActorAccessDeposit(actor: EvidenceActor, deposit: { hostId: string; guestId: string | null; guestEmail: string }): boolean {
-  if (actor.role === "ADMIN_MEDIATOR") return true;
-  if (actor.role === "HOST") return deposit.hostId === actor.id;
-  return deposit.guestId === actor.id || Boolean(actor.email && deposit.guestEmail.toLowerCase() === actor.email.toLowerCase());
+export function canActorAccessDeposit(
+  actor: EvidenceActor,
+  deposit: { hostId: string; guestId: string | null; guestEmail: string; assignedMediatorId?: string | null },
+): boolean {
+  return canActorAccessCase(actor, deposit);
 }

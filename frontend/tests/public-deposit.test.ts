@@ -87,6 +87,7 @@ function makeDepositRecord(): DepositViewRecord {
     reviewDeadlineAt: null,
     hostId: "host_1",
     guestId: "guest_1",
+    assignedMediatorId: "med_1",
     guestEmail: "ana@example.com",
     guestName: "Ana Pérez",
     reservationCode: "RT-9821",
@@ -142,7 +143,15 @@ test("public deposit response stays redacted for anonymous and unrelated session
   assert.equal(buildDepositResponse(record, null).authenticatedDetail, undefined);
   const unrelated = buildDepositResponse(record, { userId: "guest_2", role: "GUEST", email: "other@example.com" });
   assert.equal(unrelated.authenticatedDetail, undefined);
+  const unassignedMediator = buildDepositResponse(record, { userId: "med_2", role: "ADMIN_MEDIATOR", email: "med2@example.com" });
+  assert.equal(unassignedMediator.authenticatedDetail, undefined);
   assert.equal(JSON.stringify(unrelated).includes("ana@example.com"), false);
+});
+
+test("mediate detail requires the admin assignment, including when the case is unassigned", () => {
+  const record = makeDepositRecord();
+  assert.equal(buildDepositResponse({ ...record, assignedMediatorId: null }, { userId: "med_1", role: "ADMIN_MEDIATOR", email: "med@example.com" }).authenticatedDetail, undefined);
+  assert.equal(buildDepositResponse(record, { userId: "med_1", role: "ADMIN_MEDIATOR", email: "med@example.com" }).authenticatedDetail?.guestEmail, "ana@example.com");
 });
 
 test("authorized host, guest, and mediator sessions receive the private detail", () => {

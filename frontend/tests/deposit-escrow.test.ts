@@ -4,11 +4,11 @@ import type { DepositStatus } from "../lib/deposit-state-machine.ts";
 import { EscrowServiceError, deployDepositEscrow, fundDepositEscrow, type EscrowDeps } from "../server/deposits/escrow.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
-function createHarness(status: DepositStatus = "DRAFT", withEscrow = false) {
+function createHarness(status: DepositStatus = "DRAFT", withEscrow = false, assignedMediatorId: string | null = null) {
   const auditEvents: Array<Record<string, unknown>> = [];
   const tw = createEscrowTestDeps();
   const deposit = {
-    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", amount: "250.000000", currency: "USDC", status,
+    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", assignedMediatorId, amount: "250.000000", currency: "USDC", status,
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
     property: { name: "Villa Azul" },
@@ -72,4 +72,20 @@ test("rejects unauthorized actor and invalid deposit states", async () => {
   const { deps } = createHarness("DRAFT", false);
   await assert.rejects(() => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "other_user", actorRole: "GUEST" }, deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 403);
   await assert.rejects(() => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, deps), (e: unknown) => e instanceof EscrowServiceError && e.status === 409);
+});
+
+test("admin mediator actions are limited to cases explicitly assigned to them", async () => {
+  const assigned = createHarness("DRAFT", false, "med_1");
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_2", actorRole: "ADMIN_MEDIATOR" }, assigned.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+  );
+  const deployed = await deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_1", actorRole: "ADMIN_MEDIATOR" }, assigned.deps);
+  assert.equal(deployed.escrow.contractId, "CESCROWTEST");
+
+  const unassigned = createHarness("DRAFT", false, null);
+  await assert.rejects(
+    () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_1", actorRole: "ADMIN_MEDIATOR" }, unassigned.deps),
+    (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
+  );
 });

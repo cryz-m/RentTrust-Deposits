@@ -21,7 +21,7 @@ export async function POST(request: Request) {
     const validated = validateEvidenceUploadInput(body);
     const deposit = await prisma.depositRequest.findUnique({
       where: { id: validated.depositRequestId },
-      select: { id: true, hostId: true, guestId: true, guestEmail: true, checkInAt: true, checkedInAt: true, arrivalEvidenceEndsAt: true, property: { select: { arrivalEvidenceWindowHours: true } } },
+      select: { id: true, hostId: true, guestId: true, guestEmail: true, assignedMediatorId: true, checkInAt: true, checkedInAt: true, arrivalEvidenceEndsAt: true, property: { select: { arrivalEvidenceWindowHours: true } } },
     });
     if (!deposit) return NextResponse.json({ error: "Deposit request not found." }, { status: 404 });
     if (!canActorAccessDeposit(actor, deposit)) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
@@ -55,6 +55,18 @@ export async function POST(request: Request) {
       },
       select: { id: true, storageKey: true },
     });
+
+    if (actor.role === "ADMIN_MEDIATOR") {
+      await prisma.auditEvent.create({
+        data: {
+          depositRequestId: deposit.id,
+          actorId: actor.id,
+          actorRole: actor.role,
+          eventType: "ADMIN_EVIDENCE_UPLOADED",
+          metadata: { stage: validated.stage, route: "evidence_upload_url" },
+        },
+      });
+    }
 
     // The client must PUT with `uploadHeaders` (size + checksum are signed), then call
     // POST /api/evidence/:id/confirm so the server re-hashes the stored object.

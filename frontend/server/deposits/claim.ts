@@ -1,4 +1,5 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { getGuestClaimDeadline } from "./claim-response.ts";
@@ -7,7 +8,7 @@ export const CLAIM_CATEGORIES = ["DAMAGE", "EXTRA_CONSUMPTION", "KEYS", "OTHER"]
 export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
 const CLAIMABLE: readonly DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 
-type DepositRow = { id: string; hostId: string; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus };
+type DepositRow = { id: string; hostId: string; assignedMediatorId?: string | null; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus };
 type ClaimRow = { id: string; depositRequestId: string; proposedById: string; claimedAmount: unknown; currency: string; reason: string; status: string };
 
 export interface ProposeClaimInput {
@@ -44,6 +45,9 @@ export async function proposePartialClaim(
     const deposit = await db.depositRequest.findUnique({ where: { id: depositRequestId } });
     if (!deposit) throw new EscrowServiceError("Deposit request not found.", 404);
     if (actorRole === "HOST" && deposit.hostId !== actorId) throw new EscrowServiceError("Forbidden.", 403);
+    if (actorRole === "ADMIN_MEDIATOR" && !isAdminAssignedToCase(actorId, deposit.assignedMediatorId)) {
+      throw new EscrowServiceError("Forbidden.", 403);
+    }
     if (!CLAIMABLE.includes(deposit.status)) throw new EscrowServiceError(`Cannot propose claim in status ${deposit.status}.`, 409);
 
     const depositAmount = Number(deposit.amount);

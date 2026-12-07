@@ -69,6 +69,7 @@ export function createInMemoryE2EStore() {
         const noneClaims = (where.claimsDisputes as { none?: { status?: { in?: string[] } } } | undefined)?.none?.status?.in;
         const rows = [...deposits.values()].filter((d) =>
           (!where.hostId || d.hostId === where.hostId) &&
+          (!where.assignedMediatorId || d.assignedMediatorId === where.assignedMediatorId) &&
           (typeof where.status !== "string" || d.status === where.status) &&
           (!statusIn || statusIn.includes(d.status as DepositStatus)) &&
           (!lte || (d.reviewDeadlineAt && new Date(d.reviewDeadlineAt as Date | string) <= lte)) &&

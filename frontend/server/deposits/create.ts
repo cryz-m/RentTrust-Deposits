@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { getPublicSlugExpiresAt } from "./public-link.ts";
 
 export interface CreateDepositInput {
   propertyId?: unknown; guestEmail?: unknown; guestName?: unknown; reservationCode?: unknown;
@@ -8,12 +9,13 @@ export interface DepositPropertyRow {
   id: string; hostId: string; name: string; currency: string; reviewWindowHours: number; isActive: boolean;
 }
 export interface DepositRequestRow {
-  id: string; publicSlug: string; propertyId: string; hostId: string; guestEmail: string;
+  id: string; publicSlug: string; publicSlugExpiresAt?: Date | string | null; propertyId: string; hostId: string; guestEmail: string;
   guestName: string | null; reservationCode: string | null; amount: unknown; currency: string; status: string;
   checkInAt: Date | string; checkoutAt: Date | string; reviewDeadlineAt: Date | string | null;
   createdAt?: Date | string; [key: string]: unknown;
 }
 export interface DepositCreateDeps {
+  now?: () => Date;
   db?: {
     property: { findUnique(args: { where: { id: string } }): Promise<DepositPropertyRow | null> };
     depositRequest: {
@@ -70,9 +72,10 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
 
   const reviewDeadlineAt = new Date(checkoutAt.getTime() + property.reviewWindowHours * 3600_000);
   const publicSlug = generatePublicSlug(property.name);
+  const publicSlugExpiresAt = getPublicSlugExpiresAt(deps?.now ? deps.now() : new Date());
   const deposit = await db.depositRequest.create({
     data: {
-      publicSlug, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
+      publicSlug, publicSlugExpiresAt, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
       reservationCode: cleanOptional(input.reservationCode), amount, currency: property.currency,
       status: "PENDING_FUND", checkInAt, checkoutAt, reviewDeadlineAt, notes: cleanOptional(input.notes),
     },
@@ -80,7 +83,7 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
   await db.auditEvent.create({
     data: {
       depositRequestId: deposit.id, actorId: hostId, actorRole: "HOST", eventType: "DEPOSIT_LINK_CREATED",
-      toStatus: "PENDING_FUND", metadata: { publicSlug, propertyId: property.id, amount },
+      toStatus: "PENDING_FUND", metadata: { publicSlug, publicSlugExpiresAt, propertyId: property.id, amount },
     },
   });
   return deposit;
