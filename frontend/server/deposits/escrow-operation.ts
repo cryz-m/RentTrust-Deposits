@@ -48,8 +48,9 @@ export type EscrowOperationName =
 /**
  * Steps (transaction kinds) an operation can safely skip when they already landed.
  * - fundEscrow: finishes its DB writes from the landed hash alone.
- * - release / cancel: approve and release are separate transactions; with both
- *   landed the retry only repeats the payout and the DB writes.
+ * - release / cancel: a landed approveMilestone is skipped. A landed releaseFunds
+ *   is deliberately absent: the payout may already have been requested, and
+ *   repeating it could pay twice, so it needs reconciliation.
  * - claimAccept / mediation: the dispute may already be open on-chain. A landed
  *   resolveDispute is deliberately absent: its payouts depend on a balance that
  *   is gone once it landed, so it needs reconciliation.
@@ -57,8 +58,8 @@ export type EscrowOperationName =
  */
 const RESUMABLE_STEPS: Partial<Record<EscrowOperationName, ReadonlySet<string>>> = {
   fundEscrow: new Set(["fundEscrow"]),
-  release: new Set(["approveMilestone", "releaseFunds"]),
-  cancel: new Set(["approveMilestone", "releaseFunds"]),
+  release: new Set(["approveMilestone"]),
+  cancel: new Set(["approveMilestone"]),
   claimAccept: new Set(["startDispute"]),
   mediation: new Set(["startDispute"]),
 };

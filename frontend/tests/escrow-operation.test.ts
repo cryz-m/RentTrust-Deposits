@@ -786,10 +786,18 @@ test("approve landed and release failed: the retry submits only the release", as
   assert.ok(result.releaseTxHash);
 });
 
-test("approve and release both landed but the DB write failed: the retry completes without resubmitting", async () => {
+test("approve and release both landed but the DB write failed: the retry requires reconciliation and pays nothing", async () => {
   const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  let payouts = 0;
+  const countedRail = {
+    initiatePayout: async (input: Parameters<typeof deps.paymentRail.initiatePayout>[0]) => {
+      payouts += 1;
+      return deps.paymentRail.initiatePayout(input);
+    },
+  };
   const crashing = {
     ...deps,
+    paymentRail: countedRail,
     transitionStatus: async () => {
       throw new Error("database connection lost");
     },
@@ -800,25 +808,24 @@ test("approve and release both landed but the DB write failed: the retry complet
   );
   assert.equal(sentOps("approveMilestone"), 1);
   assert.equal(sentOps("releaseFunds"), 1);
-  assert.equal(row().status, "FUNDED");
+  assert.equal(payouts, 1);
 
   const retry = {
     ...deps,
+    paymentRail: countedRail,
     escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
   };
-  const result = await approveAndReleaseDeposit(
-    { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
-    retry,
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, retry),
+    (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
   );
+  assert.equal(payouts, 1, "no second payout");
   assert.equal(sentOps("approveMilestone"), 1);
   assert.equal(sentOps("releaseFunds"), 1);
-  assert.equal(row().status, "RELEASED");
-  assert.equal(row().escrowOperation, null);
-  const landedRelease = tw.sent.find((t) => t.operation === "releaseFunds")!.txHash;
-  assert.equal(result.releaseTxHash, landedRelease);
+  assert.equal(row().status, "FUNDED");
   assert.equal(
     store.audits.filter((a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_RELEASED").length,
-    1,
+    0,
   );
 });
 
