@@ -20,7 +20,7 @@ function withProcessState<T>(fn: (exits: number[]) => Promise<T>): Promise<T> {
 test("register() exits with code 1 when the production configuration is invalid", async () => {
   await withProcessState(async (exits) => {
     process.env.NEXT_RUNTIME = "nodejs";
-    process.env.NODE_ENV = "production";
+    Object.assign(process.env, { NODE_ENV: "production" });
     process.env.APP_ENV = "production";
     delete process.env.SESSION_SECRET;
     await register();
@@ -31,7 +31,7 @@ test("register() exits with code 1 when the production configuration is invalid"
 test("register() does nothing outside the nodejs runtime", async () => {
   await withProcessState(async (exits) => {
     process.env.NEXT_RUNTIME = "edge";
-    process.env.NODE_ENV = "production";
+    Object.assign(process.env, { NODE_ENV: "production" });
     await register();
     assert.deepEqual(exits, []);
   });
@@ -40,7 +40,7 @@ test("register() does nothing outside the nodejs runtime", async () => {
 test("register() does not exit for a non-production, TESTNET configuration", async () => {
   await withProcessState(async (exits) => {
     process.env.NEXT_RUNTIME = "nodejs";
-    process.env.NODE_ENV = "development";
+    Object.assign(process.env, { NODE_ENV: "development" });
     delete process.env.APP_ENV;
     delete process.env.NEXT_PUBLIC_STELLAR_NETWORK;
     await register();
