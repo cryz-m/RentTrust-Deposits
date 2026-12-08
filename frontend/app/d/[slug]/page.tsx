@@ -1,9 +1,13 @@
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { GuestDepositPortal } from "@/components/guest-deposit-portal";
 import { SiteFooter } from "@/components/site-footer";
+import { prisma } from "@/server/db";
+import { isPublicDepositLinkActive } from "@/server/deposits/public-link";
 
 export default async function PublicDepositPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
+  if (!(await isPublicDepositLinkActive(slug, prisma))) notFound();
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50">
