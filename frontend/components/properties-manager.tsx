@@ -3,6 +3,7 @@
 import { PROPERTY_TYPE_LABELS } from "@/lib/property-ui";
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { AccessibilityChecklist } from "@/components/accessibility-checklist";
 import type { PropertyCurrency, PropertyDto, PropertyType } from "@/server/properties/service";
 
 const TYPE_LABELS: Record<PropertyType, string> = PROPERTY_TYPE_LABELS as Record<
@@ -36,7 +37,7 @@ export function PropertiesManager() {
   const [address, setAddress] = useState("");
   const [summary, setSummary] = useState("");
   const [isPublic, setIsPublic] = useState(true);
-  const [accessibilityFeatures, setAccessibilityFeatures] = useState("");
+  const [accessibilityFeatures, setAccessibilityFeatures] = useState<string[]>([]);
   const [accessibilityNotes, setAccessibilityNotes] = useState("");
 
   useEffect(() => {
@@ -81,10 +82,7 @@ export function PropertiesManager() {
           defaultDepositAmount: depositAmount.trim() === "" ? null : Number(depositAmount),
           reviewWindowHours,
           metadata,
-          accessibilityFeatures: accessibilityFeatures
-            .split(",")
-            .map((item) => item.trim())
-            .filter(Boolean),
+          accessibilityFeatures,
           accessibilityNotes,
         }),
       });
@@ -100,7 +98,7 @@ export function PropertiesManager() {
       setDepositAmount("");
       setPhotoUrl("");
       setMasterPhotoUrl("");
-      setAccessibilityFeatures("");
+      setAccessibilityFeatures([]);
       setAccessibilityNotes("");
     } catch {
       setError("Error de conexión al guardar la propiedad.");
@@ -302,16 +300,7 @@ export function PropertiesManager() {
               className={INPUT_CLASS}
             />
           </label>
-          <label className="block text-sm font-medium text-slate-700">
-            Accesibilidad (características separadas por coma)
-            <input
-              type="text"
-              value={accessibilityFeatures}
-              onChange={(e) => setAccessibilityFeatures(e.target.value)}
-              placeholder="Rampa de acceso, baño adaptado"
-              className={INPUT_CLASS}
-            />
-          </label>
+          <AccessibilityChecklist value={accessibilityFeatures} onChange={setAccessibilityFeatures} />
           <label className="block text-sm font-medium text-slate-700">
             Notas de accesibilidad (opcional)
             <textarea

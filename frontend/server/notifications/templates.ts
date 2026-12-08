@@ -12,7 +12,8 @@ export type NotificationTemplate =
   | "DEPOSIT_RELEASED"
   | "STAY_REQUEST_RECEIVED"
   | "STAY_REQUEST_APPROVED"
-  | "STAY_REQUEST_DECLINED";
+  | "STAY_REQUEST_DECLINED"
+  | "ACCESSIBILITY_REQUEST_RECEIVED";
 
 export type NotificationLocale = "es" | "en";
 
@@ -61,6 +62,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
       STAY_REQUEST_RECEIVED: { subject: `New stay request — ${prop}`, heading: "New stay request", body: `${requester} requested a stay at ${prop}. Review the dates and approve or decline it.`, cta: "Review request", path: "/dashboard" },
       STAY_REQUEST_APPROVED: { subject: `Stay request approved — ${prop}`, heading: "Your request was approved", body: `The host approved your stay at ${prop}. Open your link to protect the ${amt} security deposit; it will guide you through the whole stay.`, cta: "Open my stay link", path: depositPath },
       STAY_REQUEST_DECLINED: { subject: `Stay request declined — ${prop}`, heading: "Your request was declined", body: `The host could not accept your stay at ${prop}. You can explore other places in the catalog.`, cta: "Explore places", path: "/propiedades" },
+      ACCESSIBILITY_REQUEST_RECEIVED: { subject: "New accessibility accommodation request", heading: "Accessibility request", body: `${val(d, "guestName", "A visitor")} (${val(d, "contactEmail")}) asked for an accommodation: ${val(d, "message")} Reply by ${val(d, "respondBy")}.`, cta: "Open RentTrust", path: "/dashboard" },
     };
     return map[template];
   }
@@ -80,6 +82,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
     STAY_REQUEST_RECEIVED: { subject: `Nueva solicitud de estadía — ${prop}`, heading: "Nueva solicitud de estadía", body: `${requester} solicitó una estadía en ${prop}. Revisa las fechas y apruébala o recházala.`, cta: "Revisar solicitud", path: "/dashboard" },
     STAY_REQUEST_APPROVED: { subject: `Solicitud aprobada — ${prop}`, heading: "Tu solicitud fue aprobada", body: `El anfitrión aprobó tu estadía en ${prop}. Abre tu link para proteger el depósito de ${amt}; te acompaña durante toda la estadía.`, cta: "Abrir mi link de estadía", path: depositPath },
     STAY_REQUEST_DECLINED: { subject: `Solicitud no aceptada — ${prop}`, heading: "Tu solicitud no fue aceptada", body: `El anfitrión no pudo aceptar tu estadía en ${prop}. Puedes explorar otros alojamientos en el catálogo.`, cta: "Explorar alojamientos", path: "/propiedades" },
+    ACCESSIBILITY_REQUEST_RECEIVED: { subject: "Nueva solicitud de ajuste de accesibilidad", heading: "Solicitud de accesibilidad", body: `${val(d, "guestName", "Una persona")} (${val(d, "contactEmail")}) solicitó un ajuste: ${val(d, "message")} Responder antes del ${val(d, "respondBy")}.`, cta: "Abrir RentTrust", path: "/dashboard" },
   };
   return map[template];
 }

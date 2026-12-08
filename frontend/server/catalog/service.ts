@@ -3,6 +3,7 @@ import { PROPERTY_TYPES, parsePropertyDescription, type PropertyType } from "../
 export interface CatalogPropertyRecord {
   id: string; hostId: string; name: string; type: string; description: string | null; address: string | null;
   currency: string; defaultDepositAmount: unknown; reviewWindowHours: number; isActive: boolean; isPublic: boolean;
+  accessibilityFeatures?: string[] | null; accessibilityNotes?: string | null;
 }
 
 /** Public-safe view of a property: no host id and no internal checkout inventory. */
@@ -10,6 +11,7 @@ export interface PublicPropertyDto {
   id: string; name: string; type: string; address: string | null; currency: string;
   defaultDepositAmount: number | null; reviewWindowHours: number;
   metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[]; galleryPhotos?: string[] };
+  accessibility: { features: string[]; notes: string | null };
 }
 
 export interface CatalogFilters { type?: string; query?: string }
@@ -29,6 +31,7 @@ export function toPublicProperty(r: CatalogPropertyRecord): PublicPropertyDto {
     id: r.id, name: r.name, type: r.type, address: r.address, currency: r.currency,
     defaultDepositAmount: r.defaultDepositAmount == null ? null : Number(r.defaultDepositAmount),
     reviewWindowHours: r.reviewWindowHours,
+    accessibility: { features: Array.isArray(r.accessibilityFeatures) ? r.accessibilityFeatures : [], notes: r.accessibilityNotes ?? null },
     metadata: { ...(summary ? { summary } : {}), ...(photoUrl ? { photoUrl } : {}), ...(coveredConcepts ? { coveredConcepts } : {}), ...(galleryPhotos ? { galleryPhotos } : {}) },
   };
 }
