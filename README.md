@@ -63,16 +63,25 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
 
 All of these are server-side. In production, missing values fail closed and never fall back to dev keys.
 
+"Production" means `APP_ENV` (or, when unset, `NODE_ENV`) is `production`, `prod` or `mainnet`. A staging deployment with `NODE_ENV=production` and `APP_ENV=staging` runs on Testnet and may use simulated integrations, but the payment rail mock must be enabled explicitly there.
+
+At startup (`frontend/instrumentation.ts`) a production server checks every variable below, rejects Testnet values on `MAINNET`, and asks Horizon whether `TRUSTLESS_WORK_PLATFORM_ADDRESS` holds a USDC trustline. If any of these checks fails, the server refuses to start. If Horizon cannot be reached, startup continues and a warning is logged. `GET /api/health` reports the mode of each integration (`live`/`simulated`, `resend`/`simulated`, ...) and lists missing configuration by name, never by value. In production it answers `503` while anything is missing.
+
 | Variable | Purpose |
 | --- | --- |
-| `TRUSTLESS_WORK_API_URL` / `TRUSTLESS_WORK_API_KEY` | Trustless Work v1 API (`https://dev.api.trustlesswork.com` for testnet) |
+| `TRUSTLESS_WORK_API_URL` / `TRUSTLESS_WORK_API_KEY` | Trustless Work v1 API (`https://dev.api.trustlesswork.com` for Testnet, `https://api.trustlesswork.com` for Mainnet) |
 | `TRUSTLESS_WORK_PLATFORM_FEE_PERCENT` | Platform fee as a percent (default `1`, max `99`). Trustless Work adds 0.3% |
 | `TRUSTLESS_WORK_RELEASE_SIGNER_SECRET` | Platform key for the `releaseSigner` role |
 | `TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET` | Platform key for the `disputeResolver` role |
 | `TRUSTLESS_WORK_PLATFORM_ADDRESS` | Receives the platform fee (needs a USDC trustline) |
 | `STELLAR_SPONSOR_SECRET_KEY` | Pays fee bumps and sponsors new accounts and USDC trustlines |
+| `NEXT_PUBLIC_STELLAR_NETWORK` | `TESTNET` or `MAINNET` (production requires `MAINNET`) |
 | `STELLAR_NETWORK_PASSPHRASE` / `STELLAR_HORIZON_URL` | Network override (defaults to Testnet) |
+| `STELLAR_USDC_ASSET_ISSUER` | USDC issuer: Testnet `GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5`, Mainnet (Circle) `GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN` |
 | `EMBEDDED_WALLET_PROVIDER=privy`, `EMBEDDED_WALLET_APP_ID`, `EMBEDDED_WALLET_APP_SECRET` | Privy server wallets (Stellar), signed via `raw_sign` |
+| `EMAIL_PROVIDER_API_KEY` / `EMAIL_FROM` | Resend. Without a key, emails are simulated and reported as `SIMULATED`; production refuses to send |
+| `PAYMENT_RAIL_PROVIDER` | `testnet-mock` only. No live rail exists yet, so production fails with `PAYMENT_RAIL_NOT_CONFIGURED` |
+| `SANCTIONS_SCREENING_PROVIDER` | Must be a real provider in production (`noop`/`manual` are rejected at startup) |
 
 See [docs/architecture/escrow-roles.md](docs/architecture/escrow-roles.md) for who signs what and how fees reach the settlement amounts.
 

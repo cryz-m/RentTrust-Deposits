@@ -41,7 +41,7 @@ test("renderNotificationEmail renders every template in es and en with branding 
   }
 });
 
-test("sendTransactionalNotification uses simulated fallback and logs AuditEvent when API key is unset", async () => {
+test("sendTransactionalNotification uses simulated fallback, reports SIMULATED and logs AuditEvent when API key is unset", async () => {
   const prevKey = process.env.EMAIL_PROVIDER_API_KEY;
   process.env.EMAIL_PROVIDER_API_KEY = "replace-with-email-provider-api-key";
   const audits: Array<Record<string, unknown>> = [];
@@ -52,8 +52,10 @@ test("sendTransactionalNotification uses simulated fallback and logs AuditEvent 
     );
     assert.equal(res.ok, true);
     assert.equal(res.mode, "simulated");
+    // A simulated email is never reported as SENT.
+    assert.equal(res.status, "SIMULATED");
     assert.equal(audits.length, 1);
-    assert.equal(audits[0].eventType, "NOTIFICATION_SENT");
+    assert.equal(audits[0].eventType, "NOTIFICATION_SIMULATED");
     assert.equal(audits[0].depositRequestId, "dep_1");
     assert.deepEqual(audits[0].metadata, { recipient: "guest@example.com", template: "DEPOSIT_FUNDED", channel: "EMAIL", providerMessageId: null, mode: "simulated" });
   } finally {

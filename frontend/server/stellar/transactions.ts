@@ -72,7 +72,12 @@ export const getHorizonUrl = () => (process.env.STELLAR_HORIZON_URL?.trim() || D
 export function getNetworkPassphrase(): string {
   const explicit = process.env.STELLAR_NETWORK_PASSPHRASE?.trim();
   if (explicit) return explicit;
-  return process.env.NEXT_PUBLIC_STELLAR_NETWORK === "MAINNET" ? Networks.PUBLIC : Networks.TESTNET;
+  // Must match `getConfiguredStellarNetwork` in server/config/runtime-config.ts,
+  // which validates the same variable after trim().toUpperCase(): an XDR built
+  // for the wrong passphrase cannot be submitted.
+  return process.env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toUpperCase() === "MAINNET"
+    ? Networks.PUBLIC
+    : Networks.TESTNET;
 }
 
 export function getUsdcAsset(): Asset {
