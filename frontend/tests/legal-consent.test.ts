@@ -54,9 +54,11 @@ test("buildFiscalReceiptBreakdown with fees lists platform and network fees and 
   const r = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 75, currency: "USDC", platformFeePercent: 1 });
   assert.equal(r.platformFee, 2.5);
   assert.equal(r.networkFee, 0.75);
-  // 246.75 net, 30% retained.
-  assert.equal(r.retainedNetAmount, 74.025);
-  assert.equal(r.refundedNetAmount, 172.725);
+  // 246.75 net, $3.25 total fees split 50/50 ($1.625 guest / $1.625 host).
+  assert.equal(r.guestFeeShare, 1.625);
+  assert.equal(r.hostFeeShare, 1.625);
+  assert.equal(r.retainedNetAmount, 73.375);
+  assert.equal(r.refundedNetAmount, 173.375);
   assert.match(r.summaryText, /Comisión de plataforma \(1%\)/);
   assert.match(r.summaryText, /Trustless Work \(0\.3%\)/);
   assert.match(r.summaryText, /Neto recibido por el alojamiento/);
@@ -65,17 +67,20 @@ test("buildFiscalReceiptBreakdown with fees lists platform and network fees and 
   assert.doesNotMatch(noFees.summaryText, /Comisión/);
 });
 
-test("receipt nets always equal the escrow split, never a rounding unit apart", async () => {
-  const { splitDistributable } = await import("../lib/escrow-fees.ts");
+test("receipt nets always equal the 50/50 policy settlement and stay within 2 micro-units of the on-chain split", async () => {
+  const { computeOnChainPolicySplit, computePolicySettlement } = await import("../lib/fee-policy.ts");
   for (const platformFeePercent of [0, 1, 2.5]) {
     for (let cents = 100; cents <= 200_000; cents += 737) {
       const depositAmount = cents / 100;
       for (const share of [0, 0.1, 0.33, 0.5, 0.77, 1]) {
         const retainedAmount = Math.round(depositAmount * share * 100) / 100;
         const r = buildFiscalReceiptBreakdown({ depositAmount, retainedAmount, currency: "USDC", platformFeePercent });
-        const s = splitDistributable({ balance: depositAmount, platformFeePercent, hostGross: retainedAmount, depositGross: depositAmount });
-        assert.equal(r.retainedNetAmount, s.hostNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
-        assert.equal(r.refundedNetAmount, s.guestNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+        const p = computePolicySettlement({ depositGross: depositAmount, retainedGross: retainedAmount, platformFeePercent });
+        const s = computeOnChainPolicySplit({ balance: depositAmount, platformFeePercent, hostGross: retainedAmount, depositGross: depositAmount });
+        assert.equal(r.retainedNetAmount, p.hostNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+        assert.equal(r.refundedNetAmount, p.guestNet, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+        assert.ok(Math.abs(r.retainedNetAmount - s.hostPayoutAmount) <= 2e-6, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
+        assert.ok(Math.abs(r.refundedNetAmount - s.guestPayoutAmount) <= 2e-6, `${depositAmount}/${retainedAmount}/${platformFeePercent}`);
       }
     }
   }
@@ -96,8 +101,8 @@ test("receipt uses the settled balance and nets when the live escrow differs fro
   assert.match(r.summaryText, /Neto recibido por el huésped: \$126\.58 USD/);
   assert.match(r.summaryText, /Neto recibido por el alojamiento: \$60\.95 USD/);
   // Gross claim lines stay deposit-based.
-  assert.match(r.summaryText, /Monto devuelto al huésped: \$135\.00 USD/);
-  assert.match(r.summaryText, /Monto retenido: \$65\.00 USD/);
+  assert.match(r.summaryText, /Monto bruto devuelto al huésped: \$135\.00 USD/);
+  assert.match(r.summaryText, /Monto bruto retenido: \$65\.00 USD/);
 });
 
 function printedCents(text: string, label: RegExp): number {
@@ -128,6 +133,10 @@ test("fiscal receipt printed fees and nets reconcile to the settled total at cen
 
 test("fiscal receipt reconciles when nothing is retained", () => {
   const full = buildFiscalReceiptBreakdown({ depositAmount: 333.33, retainedAmount: 0, currency: "USDC", platformFeePercent: 1 });
-  const sum = printedCents(full.summaryText, /Comisión de plataforma/) + printedCents(full.summaryText, /Comisión de red/) + printedCents(full.summaryText, /Neto recibido por el huésped/);
+  const sum =
+    printedCents(full.summaryText, /Comisión de plataforma/) +
+    printedCents(full.summaryText, /Comisión de red/) +
+    printedCents(full.summaryText, /Neto recibido por el huésped/) -
+    printedCents(full.summaryText, /Incluye adelanto de RentTrust/);
   assert.equal(sum, 33333);
 });

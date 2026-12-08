@@ -3,12 +3,14 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
 import { uploadEvidenceFile } from "@/lib/evidence-upload";
+import { computePolicySettlement, DEFAULT_PLATFORM_FEE_PERCENT } from "@/lib/fee-policy";
 
 export interface ClaimResponseCardProps {
   depositId: string;
   depositAmount: number;
   currency: string;
   hostEvidenceCount: number;
+  platformFeePercent?: number;
   claim: { id: string; claimedAmount: number; reason: string; createdAt: string };
   onResolved: (nextStatus: "RESOLVED_SPLIT" | "DISPUTE_OPEN") => void;
 }
@@ -19,6 +21,7 @@ export function GuestClaimResponseCard({
   currency,
   claim,
   hostEvidenceCount,
+  platformFeePercent = DEFAULT_PLATFORM_FEE_PERCENT,
   onResolved,
 }: ClaimResponseCardProps) {
   const [disputing, setDisputing] = useState(false);
@@ -28,7 +31,12 @@ export function GuestClaimResponseCard({
   const [submitting, setSubmitting] = useState<"ACCEPT" | "DISPUTE" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refundAmount = Math.max(0, Number((depositAmount - claim.claimedAmount).toFixed(6)));
+  const settlement = computePolicySettlement({
+    depositGross: depositAmount,
+    retainedGross: claim.claimedAmount,
+    platformFeePercent,
+  });
+  const refundNetAmount = settlement.guestNet;
   const deadline = new Date(
     new Date(claim.createdAt).getTime() + 48 * 3_600_000,
   ).toLocaleDateString("es-CR", {
@@ -106,12 +114,18 @@ export function GuestClaimResponseCard({
           </p>
         </div>
         <div>
-          <p className="text-xs text-slate-600">Recibirás de vuelta</p>
+          <p className="text-xs text-slate-600">Recibirás neto de vuelta</p>
           <p className="mt-0.5 font-bold text-emerald-700 tabular-nums">
-            {formatPublicAmount(refundAmount, currency)}
+            {formatPublicAmount(refundNetAmount, currency)}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+            Incluye tu 50% de comisiones ({formatPublicAmount(settlement.guestEscrowFeeShare, currency)})
           </p>
         </div>
       </div>
+      <p className="text-xs text-slate-500">
+        Comisiones de plataforma y red divididas 50/50 entre huésped y anfitrión. {settlement.fxNotice}
+      </p>
       <p className="text-xs text-slate-600">
         Evidencia adjunta por el anfitrión:{" "}
         <span className="font-semibold text-slate-700 tabular-nums">{hostEvidenceCount}</span>{" "}
@@ -133,7 +147,7 @@ export function GuestClaimResponseCard({
       >
         {submitting === "ACCEPT"
           ? "Procesando devolución..."
-          : `Aceptar y recibir ${formatPublicAmount(refundAmount, currency)} ahora`}
+          : `Aceptar y recibir ${formatPublicAmount(refundNetAmount, currency)} netos ahora`}
       </button>
       <button
         type="button"

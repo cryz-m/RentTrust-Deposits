@@ -109,8 +109,8 @@ export async function resolveDisputeSplit(
       }, tx);
       const releaseTxHash = split.resolveTxHash;
 
-      const hostPayout = split.hostNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.hostNet, method: paymentMethod, destinationPublicKey: split.hostAddress, beneficiaryReference: deposit.host.email }) : null;
-      const guestPayout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
+      const hostPayout = split.hostPayoutAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.hostPayoutAmount, method: paymentMethod, destinationPublicKey: split.hostAddress, beneficiaryReference: deposit.host.email }) : null;
+      const guestPayout = split.guestPayoutAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestPayoutAmount, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
 
       const now = new Date();
       const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
@@ -121,6 +121,7 @@ export async function resolveDisputeSplit(
         metadata: {
           claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash,
           hostAmount, guestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld,
+          hostTopUp: split.hostTopUp, guestTopUp: split.guestTopUp, hostFeeReceivable: split.hostFeeReceivable, guestFeeReceivable: split.guestFeeReceivable,
           justificationProvided: true, justificationLength: trimmedJustification.length,
           hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null,
         },
@@ -129,7 +130,7 @@ export async function resolveDisputeSplit(
     },
   );
 
-  const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent, settledBalance: split.settledBalance, settledNet: { retained: split.hostNet, refunded: split.guestNet } }).summaryText;
+  const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent, settledBalance: split.settledBalance, settledNet: { retained: split.hostPayoutAmount, refunded: split.guestPayoutAmount } }).summaryText;
   for (const to of [deposit.host.email, deposit.guest.email].filter(Boolean)) {
     void sendTransactionalNotification({ to, template: "DISPUTE_RESOLVED", depositRequestId: deposit.id, data: { hostAmount, guestAmount, currency: deposit.currency, reason: trimmedJustification, depositSlug: deposit.publicSlug, receipt } }).catch(() => {});
   }

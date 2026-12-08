@@ -1,5 +1,6 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import { computeEscrowFees } from "../../lib/escrow-fees.ts";
+import { computePolicySettlement } from "../../lib/fee-policy.ts";
 import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
@@ -48,7 +49,9 @@ const RELEASABLE_STATUSES: DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_
 
 /**
  * Host approves the milestone, the platform release signer releases the escrow to the guest.
- * The guest receives the escrow amount net of on-chain fees; DB and payout use that net amount.
+ * The escrow pays the guest net of all on-chain fees. Under the 50/50 policy the host owes half of those
+ * fees, so RentTrust advances that half to the guest off-chain (`guestTopUp`) and records it as a
+ * receivable from the host. The payout equals the policy net shown on the fiscal receipt.
  */
 export async function releaseEscrowToGuest(
   deposit: DepositData & { escrowRecord: EscrowData },
@@ -81,12 +84,15 @@ export async function releaseEscrowToGuest(
   }
 
   const fees = computeEscrowFees(Number(deposit.amount), tw.platformFeePercent);
+  const settlement = computePolicySettlement({ depositGross: Number(deposit.amount), retainedGross: 0, platformFeePercent: tw.platformFeePercent, method: opts.paymentMethod });
+  const guestTopUp = settlement.hostFeeReceivable;
+  const guestPayoutAmount = Math.round((fees.net + guestTopUp) * 1e6) / 1e6;
   const guestPublicKey = escrow.serviceProviderAddress;
   const payout = await rail.initiatePayout({
-    depositRequestId: deposit.id, amountUsd: fees.net, method: opts.paymentMethod,
+    depositRequestId: deposit.id, amountUsd: guestPayoutAmount, method: opts.paymentMethod,
     destinationPublicKey: guestPublicKey, beneficiaryReference: deposit.guest?.email ?? deposit.guestEmail,
   });
-  return { approveTxHash, releaseTxHash, payout, fees };
+  return { approveTxHash, releaseTxHash, payout, fees, guestTopUp, guestPayoutAmount, hostFeeReceivable: settlement.hostFeeReceivable };
 }
 
 export async function approveAndReleaseDeposit(
@@ -128,34 +134,34 @@ export async function approveAndReleaseDeposit(
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
   const escrow = deposit.escrowRecord;
   // One release per deposit at a time, across requests and cron instances.
-  const { releaseTxHash, payout, fees, updatedEscrow, updatedDeposit } = await withEscrowOperation(
+  const { releaseTxHash, payout, fees, guestPayoutAmount, updatedEscrow, updatedDeposit } = await withEscrowOperation(
     db,
     { deposit, operation: "release", allowedStatuses: RELEASABLE_STATUSES },
     deps?.escrowOperation,
     async (onSigned, onSubmit, landedSteps) => {
-    const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail, onSigned, onSubmit, landedSteps });
-    const { approveTxHash, releaseTxHash, payout, fees } = released;
+      const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail, onSigned, onSubmit, landedSteps });
+      const { approveTxHash, releaseTxHash, payout, fees, guestTopUp, guestPayoutAmount, hostFeeReceivable } = released;
 
-    const updatedEscrow = await db.escrowRecord.update({
-      where: { id: escrow.id },
-      data: { releaseTxHash, releasedToGuestAmount: fees.net, feesWithheldAmount: fees.platformFee + fees.trustlessWorkFee, resolvedAt: new Date() },
-    });
+      const updatedEscrow = await db.escrowRecord.update({
+        where: { id: escrow.id },
+        data: { releaseTxHash, releasedToGuestAmount: fees.net, feesWithheldAmount: fees.platformFee + fees.trustlessWorkFee, resolvedAt: new Date() },
+      });
 
-    const updatedDeposit = await transitionStatus({
-      depositRequestId: deposit.id,
-      toStatus: "RELEASED",
-      actorId: isAutoRelease ? undefined : actorId,
-      actorRole: isAutoRelease ? undefined : actorRole,
-      eventType: isAutoRelease ? "AUTO_RELEASED_TIMEOUT" : "DEPOSIT_RELEASED",
-      metadata: { contractId: escrow.contractId, approveTxHash, releaseTxHash, payoutId: payout.payoutId, reason: reason ?? null, fees },
-    });
+      const updatedDeposit = await transitionStatus({
+        depositRequestId: deposit.id,
+        toStatus: "RELEASED",
+        actorId: isAutoRelease ? undefined : actorId,
+        actorRole: isAutoRelease ? undefined : actorRole,
+        eventType: isAutoRelease ? "AUTO_RELEASED_TIMEOUT" : "DEPOSIT_RELEASED",
+        metadata: { contractId: escrow.contractId, approveTxHash, releaseTxHash, payoutId: payout.payoutId, reason: reason ?? null, fees, guestTopUp, guestPayoutAmount, hostFeeReceivable },
+      });
       return { ...released, updatedEscrow, updatedDeposit };
     },
   );
 
   const guestTo = deposit.guest?.email ?? deposit.guestEmail;
   if (guestTo) {
-    void sendTransactionalNotification({ to: guestTo, template: "DEPOSIT_RELEASED", depositRequestId: deposit.id, data: { amount: String(fees.net), depositSlug: deposit.publicSlug, receipt: buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: 0, currency: deposit.currency, platformFeePercent: fees.platformFeePercent }).summaryText } }).catch(() => {});
+    void sendTransactionalNotification({ to: guestTo, template: "DEPOSIT_RELEASED", depositRequestId: deposit.id, data: { amount: String(guestPayoutAmount), depositSlug: deposit.publicSlug, receipt: buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: 0, currency: deposit.currency, platformFeePercent: fees.platformFeePercent }).summaryText } }).catch(() => {});
   }
   return { deposit: updatedDeposit, escrow: updatedEscrow, releaseTxHash, payout, fees };
 }

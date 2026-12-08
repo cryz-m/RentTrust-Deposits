@@ -167,27 +167,29 @@ export async function respondToPartialClaim(
           depositAmount: depositGross, retainedAmount: resolvedHostAmount, currency: deposit.currency,
           platformFeePercent: tx.trustlessWork.platformFeePercent,
           settledBalance: split.settledBalance,
-          settledNet: { retained: split.hostNet, refunded: split.guestNet },
+          settledNet: { retained: split.hostPayoutAmount, refunded: split.guestPayoutAmount },
         });
         const receiptMetadata = buildReceiptAuditMetadata(receipt, tx.trustlessWork.platformFeePercent);
         const settlementMetadata = {
           claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash,
           releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet,
           guestNet: split.guestNet, feesWithheld: split.feesWithheld, settledBalance: split.settledBalance,
+          hostTopUp: split.hostTopUp, guestTopUp: split.guestTopUp,
+          hostFeeReceivable: split.hostFeeReceivable, guestFeeReceivable: split.guestFeeReceivable,
         };
         const hostNotification = {
           to: deposit.host.email, template: "CLAIM_ACCEPTED_BY_GUEST" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(deposit.host.locale),
-          data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, receipt: receipt.summaryText },
+          data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostPayoutAmount, guestAmount: split.guestPayoutAmount, receipt: receipt.summaryText },
         };
         const guestTo = guest.email || deposit.guestEmail;
         const guestNotification = guestTo
           ? {
               to: guestTo, template: "CLAIM_ACCEPTED_RECEIPT" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(guest.locale),
-              data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestNet, receipt: receipt.summaryText },
+              data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestPayoutAmount, hostAmount: split.hostPayoutAmount, guestAmount: split.guestPayoutAmount, receipt: receipt.summaryText },
             }
           : null;
-        const payoutInput = split.guestNet > 0
-          ? { depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guestTo || guest.id }
+        const payoutInput = split.guestPayoutAmount > 0
+          ? { depositRequestId: deposit.id, amountUsd: split.guestPayoutAmount, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guestTo || guest.id }
           : null;
         // Durable receipt-pending record: if a later write fails after the on-chain resolve,
         // the settled figures and fiscal inputs survive for manual recovery.

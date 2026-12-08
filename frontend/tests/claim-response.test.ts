@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
+import { computePolicySettlement } from "../lib/fee-policy.ts";
 import { TrustlessWorkClient } from "../lib/trustless-work.ts";
 import {
   CLAIM_RECEIPT_AUDIT_EVENTS,
@@ -83,17 +84,20 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
     ["startDispute", tw.userKey("g_1").publicKey()],
     ["resolveDispute", tw.platform.disputeResolver.publicKey()],
   ]);
-  // Balance 200: distributions are gross (65/135, sum 200); fees are deducted on-chain.
+  // Balance 200, claim 65: fees 2.6 split 1.3/1.3 (50/50), so nets are 63.7/133.7. Gross allocations
+  // are scaled so the proportional on-chain fee deduction lands on those nets; they still sum 200.
   const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
   assert.deepEqual(resolve.distributions, [
-    { address: tw.userKey("h_1").publicKey(), amount: 65 },
-    { address: tw.userKey("g_1").publicKey(), amount: 135 },
+    { address: tw.userKey("h_1").publicKey(), amount: 64.539008 },
+    { address: tw.userKey("g_1").publicKey(), amount: 135.460992 },
   ]);
   assert.equal(Math.round((resolve.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0) * 1e6) / 1e6, 200);
   assert.equal(res.claim.status, "RESOLVED_SPLIT");
   assert.match(String(escrow.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(escrow.feesWithheldAmount, 2.6);
-  assert.deepEqual(payouts, [{ amountUsd: 133.245, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
+  assert.deepEqual(payouts, [{ amountUsd: 133.7, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
+  const shown = computePolicySettlement({ depositGross: 200, retainedGross: 65, platformFeePercent: 1 }).guestNet;
+  assert.equal(payouts[0].amountUsd, shown, "payout equals the net the guest UI displays");
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "CLAIM_ACCEPTED_SPLIT" });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(notifications, [
@@ -113,18 +117,18 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
   const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
   await new Promise((r) => setImmediate(r));
 
-  // Gross: 200 deposit, 65 retained, 135 refunded. Net (1% + 0.3% on-chain): 197.4 split 65/200.
+  // Gross: 200 deposit, 65 retained, 135 refunded. Fees 2.6 split 50/50 (1.3/1.3) → 63.7 / 133.7.
   const receipt = metadata[0].receipt as Record<string, unknown>;
   const { summaryHash, ...receiptValues } = receipt;
   assert.deepEqual(receiptValues, {
     depositAmount: 200, settledBalance: 200, retainedAmount: 65, refundedAmount: 135,
     currency: "USDC", platformFeePercent: 1, platformFee: 2, networkFee: 0.6,
-    retainedNetAmount: 64.155, refundedNetAmount: 133.245,
+    retainedNetAmount: 63.7, refundedNetAmount: 133.7,
     invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
     invoiceNoticeId: "cr-invoice-notice-retained-v1",
   });
   assert.match(String(summaryHash), /^[a-f0-9]{64}$/);
-  // Receipt nets are exactly what the escrow paid out, and gross = nets + fees.
+  // Receipt nets are exactly what the escrow paid out under 50/50, and gross = nets + fees.
   assert.equal(receipt.retainedNetAmount, res.escrow?.releasedToHostAmount);
   assert.equal(receipt.refundedNetAmount, res.escrow?.releasedToGuestAmount);
   assert.equal(receipt.refundedNetAmount, res.payout?.amountUsd);
@@ -133,17 +137,18 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
   const host = sent.find((n) => n.template === "CLAIM_ACCEPTED_BY_GUEST")!;
   const guest = sent.find((n) => n.template === "CLAIM_ACCEPTED_RECEIPT")!;
   assert.equal(guest.to, "guest@test.com");
-  assert.equal(guest.data?.amount, 133.245);
+  assert.equal(guest.data?.amount, 133.7);
   const receiptText = String(guest.data?.receipt);
   assert.equal(summaryHash, createHash("sha256").update(receiptText, "utf8").digest("hex"));
   for (const n of [host, guest]) {
     const text = String(n.data?.receipt);
-    assert.match(text, /Monto devuelto al huésped: \$135\.00 USD/);
-    assert.match(text, /Monto retenido: \$65\.00 USD/);
+    assert.match(text, /Monto bruto devuelto al huésped: \$135\.00 USD/);
+    assert.match(text, /Monto bruto retenido: \$65\.00 USD/);
     assert.match(text, /factura electrónica/);
     assert.match(text, /Comisión de plataforma \(1%\): \$2\.00 USD/);
-    assert.match(text, /Neto recibido por el huésped: \$133\.25 USD/);
-    assert.match(text, /Neto recibido por el alojamiento: \$64\.15 USD/);
+    assert.match(text, /Comisiones divididas 50\/50/);
+    assert.match(text, /Neto recibido por el huésped: \$133\.70 USD/);
+    assert.match(text, /Neto recibido por el alojamiento: \$63\.70 USD/);
   }
 
   // The pending receipt and the transition audit carry the same reproducible receipt.
@@ -163,23 +168,23 @@ test("ACCEPT uses the live escrow balance, not deposit.amount, as the fee and ne
 
   const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
 
-  // The escrow holds 190, not the 200 deposit: distributions stay proportional to 65/135.
+  // The escrow holds 190, not the 200 deposit: 61.75/128.25 gross scaled for 50/50 fees (1.235 each).
   const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
   assert.deepEqual(resolve.distributions, [
-    { address: tw.userKey("h_1").publicKey(), amount: 61.75 },
-    { address: tw.userKey("g_1").publicKey(), amount: 128.25 },
+    { address: tw.userKey("h_1").publicKey(), amount: 61.312057 },
+    { address: tw.userKey("g_1").publicKey(), amount: 128.687943 },
   ]);
-  assert.equal(res.escrow?.releasedToHostAmount, 60.94725);
-  assert.equal(res.escrow?.releasedToGuestAmount, 126.58275);
+  assert.equal(res.escrow?.releasedToHostAmount, 60.515);
+  assert.equal(res.escrow?.releasedToGuestAmount, 127.015);
   assert.equal(res.escrow?.feesWithheldAmount, 2.47);
-  assert.deepEqual(res.payout?.amountUsd, 126.58275);
+  assert.deepEqual(res.payout?.amountUsd, 127.015);
 
   const receipt = metadata[0].receipt as Record<string, unknown>;
   const { summaryHash, ...receiptValues } = receipt;
   assert.deepEqual(receiptValues, {
     depositAmount: 200, settledBalance: 190, retainedAmount: 65, refundedAmount: 135,
     currency: "USDC", platformFeePercent: 1, platformFee: 1.9, networkFee: 0.57,
-    retainedNetAmount: 60.94725, refundedNetAmount: 126.58275,
+    retainedNetAmount: 60.515, refundedNetAmount: 127.015,
     invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
     invoiceNoticeId: "cr-invoice-notice-retained-v1",
   });
@@ -187,13 +192,13 @@ test("ACCEPT uses the live escrow balance, not deposit.amount, as the fee and ne
   assert.equal(metadata[0].feesWithheld, 2.47);
 
   const guest = sent.find((n) => n.template === "CLAIM_ACCEPTED_RECEIPT")!;
-  assert.equal(guest.data?.amount, 126.58275);
+  assert.equal(guest.data?.amount, 127.015);
   const text = String(guest.data?.receipt);
   assert.match(text, /Saldo liquidado en escrow: \$190\.00 USD/);
   assert.match(text, /Comisión de plataforma \(1%\): \$1\.90 USD/);
   assert.match(text, /Comisión de red Trustless Work \(0\.3%\): \$0\.57 USD/);
-  assert.match(text, /Neto recibido por el huésped: \$126\.58 USD/);
-  assert.match(text, /Neto recibido por el alojamiento: \$60\.95 USD/);
+  assert.match(text, /Neto recibido por el huésped: \$127\.02 USD/);
+  assert.match(text, /Neto recibido por el alojamiento: \$60\.51 USD/);
   assert.equal(summaryHash, createHash("sha256").update(text, "utf8").digest("hex"));
 
   const pending = auditEvents.find((e) => e.eventType === CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING)!;

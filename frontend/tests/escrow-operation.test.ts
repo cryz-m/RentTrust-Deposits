@@ -46,8 +46,8 @@ async function setupDeposit() {
       guestEmail: "guest@renttrust.cr",
       guestName: "Ana",
       amount: 250,
-      checkInAt: new Date(Date.now() + 86_400_000),
-      checkoutAt: new Date(Date.now() + 4 * 86_400_000),
+      checkInAt: new Date(Date.now() + 3 * 86_400_000),
+      checkoutAt: new Date(Date.now() + 6 * 86_400_000),
     },
     { db: store },
   );
