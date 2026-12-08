@@ -10,6 +10,10 @@ const heading = Bricolage_Grotesque({
 });
 const body = Instrument_Sans({ subsets: ["latin"], variable: "--font-body", display: "swap" });
 
+// The CSP nonce is generated per request in middleware.ts; statically prerendered pages
+// would ship inline scripts without it, so every page must render at request time.
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = {
   title: "RentTrust Deposits",
   description:

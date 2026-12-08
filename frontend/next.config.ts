@@ -10,7 +10,6 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         headers: buildSecurityHeaders({
           isProduction: process.env.NODE_ENV === "production",
-          storageEndpoint: process.env.STORAGE_ENDPOINT,
         }),
       },
     ];

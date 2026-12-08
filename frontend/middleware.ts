@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getRoleRedirect } from "@/server/auth/route-access";
+import { buildCspHeader } from "@/lib/security-headers";
 import { buildRateLimitKey, getClientIp, getRateLimitRule, rateLimiter } from "@/lib/rate-limit";
 
 const SESSION_COOKIE_NAME = "rt_session";
@@ -72,7 +73,32 @@ function rateLimitExceededResponse(kind: "api" | "page", retryAfterSeconds: numb
   });
 }
 
+function createNonce(): string {
+  return btoa(crypto.randomUUID());
+}
+
+/** Runs the auth/rate-limit logic, then stamps the per-request CSP on whatever it returned. */
 export async function middleware(request: NextRequest) {
+  const nonce = createNonce();
+  const csp = buildCspHeader({
+    isProduction: process.env.NODE_ENV === "production",
+    storageEndpoint: process.env.STORAGE_ENDPOINT,
+    sentryDsn: process.env.SENTRY_DSN,
+    nonce,
+  });
+  // Next.js extracts the nonce from the CSP request header and applies it to its inline scripts.
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set(csp.key, csp.value);
+  requestHeaders.set("x-nonce", nonce);
+
+  const response = await handleRequest(request, () =>
+    NextResponse.next({ request: { headers: requestHeaders } }),
+  );
+  response.headers.set(csp.key, csp.value);
+  return response;
+}
+
+async function handleRequest(request: NextRequest, next: () => NextResponse) {
   const { pathname, search } = request.nextUrl;
 
   const rule = getRateLimitRule(pathname);
@@ -87,7 +113,7 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/dashboard/") ||
     pathname === "/admin" ||
     pathname.startsWith("/admin/");
-  if (!isProtected) return NextResponse.next();
+  if (!isProtected) return next();
 
   const session = await verifyEdgeSession(request.cookies.get(SESSION_COOKIE_NAME)?.value);
   if (!session) {
@@ -97,17 +123,18 @@ export async function middleware(request: NextRequest) {
   }
   const redirectTo = getRoleRedirect(pathname, session.role);
   if (redirectTo) return NextResponse.redirect(new URL(redirectTo, request.url));
-  return NextResponse.next();
+  return next();
 }
 
 export const config = {
+  // Every document/API route gets the CSP; static assets and prefetches are skipped.
   matcher: [
-    "/dashboard/:path*",
-    "/admin/:path*",
-    "/mis-solicitudes",
-    "/login",
-    "/api/auth/otp/:path*",
-    "/api/public/deposits/:path*",
-    "/api/evidence/:path*",
+    {
+      source: "/((?!_next/static|_next/image|favicon.ico).*)",
+      missing: [
+        { type: "header", key: "next-router-prefetch" },
+        { type: "header", key: "purpose", value: "prefetch" },
+      ],
+    },
   ],
 };
