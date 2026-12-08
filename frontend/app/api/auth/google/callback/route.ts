@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { OAUTH_STATE_COOKIE_NAME, exchangeGoogleCode, isGoogleOAuthConfigured, verifyOAuthState } from "@/server/auth/google";
 import { appendCookieHeader, parseCookieValue, setSessionCookie, signSessionToken } from "@/server/auth/session";
@@ -31,7 +32,7 @@ export async function GET(request: Request) {
     });
     const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email, { onboarding: "best-effort" });
     const response = NextResponse.redirect(new URL(verifiedState.next, request.url));
-    setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
+    setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey, sessionId: randomUUID() }));
     appendCookieHeader(response, OAUTH_STATE_COOKIE_NAME, "", 0);
     return response;
   } catch {
