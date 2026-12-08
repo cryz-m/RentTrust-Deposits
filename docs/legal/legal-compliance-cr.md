@@ -7,7 +7,7 @@ Internal checklist before enabling Stellar Mainnet and live fiat/USDC deposits i
   - Statute text and references: [`ley-10961-psav-fuentes.md`](ley-10961-psav-fuentes.md). Art. 15 quater covers "control, por cualquier medio, de activos virtuales", so the platform-held release and dispute keys must be assessed.
   - Analysis and questions for counsel: [`psav-regulatory-analysis.md`](psav-regulatory-analysis.md).
 - [ ] Verify SINPE Móvil and card payment processor (on/off-ramp) holds active local registration and AML/KYC controls.
-- [ ] Enforce per-transaction and monthly volume thresholds aligned with Costa Rica compliance tiers.
+- [ ] Enforce KYC, Travel Rule, and transaction-registration thresholds under Acuerdo SUGEF 13-19 (v7, arts. 7 & 21 bis) and Ley 7786 (arts. 20–21): full KYC for habitual clients, US$1,000/month occasional-client threshold with below-threshold traceability, and US$10,000 cash/transaction registration.
 
 ## 2. Municipal License & Lodging Eligibility
 - [ ] Require host declaration of active municipal business license (*patente municipal*) and ICT / Costa Rica lodging registration where applicable.
