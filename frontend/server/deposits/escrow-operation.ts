@@ -67,10 +67,30 @@ const RESUMABLE_STEPS: Partial<Record<EscrowOperationName, ReadonlySet<string>>>
 /** Steps that are followed by a second transaction in the same operation. */
 const FIRST_OF_TWO_STEPS: ReadonlySet<string> = new Set(["approveMilestone", "startDispute"]);
 
+/**
+ * Statuses that prove an earlier claim's DB transition already committed even
+ * though clearing the claim (`complete()`) failed afterwards.
+ */
+const ALREADY_COMMITTED_STATUSES: Partial<Record<string, ReadonlySet<DepositStatus>>> = {
+  fundEscrow: new Set<DepositStatus>([
+    "FUNDED",
+    "CHECKED_IN",
+    "CHECKOUT_REVIEW",
+    "CLAIM_PROPOSED",
+    "DISPUTE_OPEN",
+    "RELEASED",
+    "RESOLVED_SPLIT",
+    "CANCELLED",
+  ]),
+  dispute: new Set<DepositStatus>(["DISPUTE_OPEN", "RESOLVED_SPLIT"]),
+};
+
 export const ESCROW_OPERATION_STALE_MS = 15 * 60_000;
 
 export interface EscrowOperationClaimRow {
   id: string;
+  status?: DepositStatus;
+  escrowRecord?: { id: string } | null;
   escrowOperation?: string | null;
   escrowOperationStartedAt?: Date | null;
   /** Latest signed hash. */
@@ -192,10 +212,14 @@ export async function claimEscrowOperation(
     // The snapshot predates someone else's claim, or the status moved on.
     if (!held.escrowOperation || !held.escrowOperationStartedAt) throw inProgress(null);
     const ageMs = now.getTime() - held.escrowOperationStartedAt.getTime();
-    const steps = heldSteps(held);
+    const heldAlreadyCommitted =
+      (held.status !== undefined &&
+        ALREADY_COMMITTED_STATUSES[held.escrowOperation]?.has(held.status) === true) ||
+      (held.escrowOperation === "deployEscrow" && Boolean(held.escrowRecord));
+    const steps = heldAlreadyCommitted ? new Map<string, string>() : heldSteps(held);
 
     if (steps.size === 0) {
-      if (ageMs < staleAfterMs) throw inProgress(held.escrowOperation);
+      if (!heldAlreadyCommitted && ageMs < staleAfterMs) throw inProgress(held.escrowOperation);
     } else {
       const lookup = deps.txStatus ?? defaultTxStatus;
       const checked = await Promise.all(
@@ -207,9 +231,14 @@ export async function claimEscrowOperation(
       }
       for (const c of checked) if (c.status === "SUCCESS") landedSteps.set(c.step, c.hash);
       const resumable = RESUMABLE_STEPS[input.operation];
-      const blocking = [...landedSteps].find(
-        ([step]) => held.escrowOperation !== input.operation || !resumable?.has(step),
-      );
+      const blocking = [...landedSteps].find(([step]) => {
+        if (held.escrowOperation === input.operation) return !resumable?.has(step);
+        // A landed `startDispute` from `dispute` leaves the escrow open for mediation/claimAccept.
+        if (held.escrowOperation === "dispute" && step === "startDispute" && resumable?.has(step)) {
+          return false;
+        }
+        return true;
+      });
       if (blocking) {
         throw new EscrowServiceError(
           `Escrow operation ${held.escrowOperation} already landed on-chain (${blocking[0]} tx ${blocking[1]}) but was not recorded; reconciliation required.`,
@@ -323,7 +352,7 @@ export async function withEscrowOperation<T>(
   input: Parameters<typeof claimEscrowOperation>[1],
   deps: EscrowOperationDeps | undefined,
   work: (
-    recordTx: (txHash: string) => Promise<void>,
+    recordTx: (txHash: string, step?: string) => Promise<void>,
     markSubmitting: () => Promise<void>,
     landedSteps: ReadonlyMap<string, string>,
   ) => Promise<T>,

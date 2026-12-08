@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { safeEqualSecret } from "@/server/auth/secret-compare";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { reconcileEscrows } from "@/server/deposits/escrow-reconciliation";
 import { logStructured } from "@/server/observability/logger";
@@ -10,7 +11,12 @@ function isAuthorized(request: Request): boolean {
       .get("authorization")
       ?.replace(/^Bearer\s+/i, "")
       .trim();
-    if (request.headers.get("x-cron-secret")?.trim() === secret || bearer === secret) return true;
+    if (
+      safeEqualSecret(request.headers.get("x-cron-secret")?.trim(), secret) ||
+      safeEqualSecret(bearer, secret)
+    ) {
+      return true;
+    }
   }
   return getSessionFromRequest(request)?.role === "ADMIN_MEDIATOR";
 }

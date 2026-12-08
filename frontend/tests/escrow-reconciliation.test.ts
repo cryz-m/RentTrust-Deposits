@@ -195,3 +195,63 @@ test("an invalid continuation token is rejected instead of silently restarting",
     /Invalid escrow reconciliation cursor/,
   );
 });
+
+test("stuck operation inspection checks every recorded step hash and distinguishes resumable vs terminal steps", async () => {
+  const now = new Date("2026-12-07T12:00:00.000Z");
+  const old = new Date(now.getTime() - 60 * 60_000);
+  const hApprove = "11".repeat(32);
+  const hReleaseLost = "22".repeat(32);
+  const hReleaseLanded = "33".repeat(32);
+
+  const stuckRows = [
+    {
+      id: "dep_resumable",
+      status: "FUNDED" as const,
+      amount: "250",
+      escrowOperation: "release",
+      escrowOperationStartedAt: old,
+      escrowOperationTxHash: hReleaseLost,
+      escrowOperationSteps: JSON.stringify({
+        approveMilestone: hApprove,
+        releaseFunds: hReleaseLost,
+      }),
+      escrowRecord: { contractId: "C_1", fundedAmount: 250, expectedAmount: 250 },
+    },
+    {
+      id: "dep_terminal",
+      status: "FUNDED" as const,
+      amount: "250",
+      escrowOperation: "release",
+      escrowOperationStartedAt: old,
+      escrowOperationTxHash: hReleaseLanded,
+      escrowOperationSteps: JSON.stringify({
+        approveMilestone: hApprove,
+        releaseFunds: hReleaseLanded,
+      }),
+      escrowRecord: { contractId: "C_2", fundedAmount: 250, expectedAmount: 250 },
+    },
+  ];
+
+  const report = await reconcileEscrows({
+    now: () => now,
+    db: createStore(stuckRows as unknown as Row[], []).db,
+    txStatus: async (hash) => (hash === hReleaseLost ? "NOT_FOUND" : "SUCCESS"),
+    trustlessWork: { getEscrow: async ({ contractId }) => chain(contractId, 250) },
+  });
+
+  assert.equal(report.ok, false);
+  assert.equal(report.findings.length, 2);
+  assert.deepEqual(report.findings[0].stepStatuses, {
+    approveMilestone: "SUCCESS",
+    releaseFunds: "NOT_FOUND",
+  });
+  assert.equal(report.findings[0].txStatus, "NOT_FOUND");
+  assert.match(String(report.findings[0].detail), /next attempt will resume/i);
+
+  assert.deepEqual(report.findings[1].stepStatuses, {
+    approveMilestone: "SUCCESS",
+    releaseFunds: "SUCCESS",
+  });
+  assert.equal(report.findings[1].txStatus, "SUCCESS");
+  assert.match(String(report.findings[1].detail), /manual reconciliation required/i);
+});

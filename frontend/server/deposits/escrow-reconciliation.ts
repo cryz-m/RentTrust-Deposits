@@ -59,6 +59,7 @@ export interface ReconciliationFinding {
   operation?: string | null;
   txHash?: string | null;
   txStatus?: HorizonTransactionStatus | "LOOKUP_FAILED" | null;
+  stepStatuses?: Record<string, HorizonTransactionStatus | "LOOKUP_FAILED">;
   expected?: number | null;
   onChainBalance?: number | null;
   detail?: string;
@@ -71,6 +72,7 @@ interface ReconciliationDepositRow {
   escrowOperation?: string | null;
   escrowOperationStartedAt?: Date | null;
   escrowOperationTxHash?: string | null;
+  escrowOperationSteps?: string | null;
   escrowRecord: { contractId: string; fundedAmount?: unknown; expectedAmount?: unknown } | null;
 }
 
@@ -171,6 +173,53 @@ const toNumber = (value: unknown): number | null => {
   return Number.isFinite(n) ? n : null;
 };
 
+const RESUMABLE_STEPS_BY_OP: Record<string, ReadonlySet<string>> = {
+  release: new Set(["approveMilestone"]),
+  cancel: new Set(["approveMilestone"]),
+  claimAccept: new Set(["startDispute"]),
+  mediation: new Set(["startDispute"]),
+};
+
+function parseOperationSteps(deposit: ReconciliationDepositRow): Map<string, string> {
+  const steps = new Map<string, string>();
+  if (deposit.escrowOperationSteps) {
+    try {
+      const parsed: unknown = JSON.parse(deposit.escrowOperationSteps);
+      if (typeof parsed === "object" && parsed !== null) {
+        for (const [step, hash] of Object.entries(parsed)) {
+          if (typeof hash === "string" && hash) steps.set(step, hash);
+        }
+      }
+    } catch {
+      // Fall back to the latest hash below.
+    }
+  }
+  const latest = deposit.escrowOperationTxHash;
+  if (latest && ![...steps.values()].includes(latest)) {
+    steps.set(deposit.escrowOperation ?? "unknown", latest);
+  }
+  return steps;
+}
+
+function summarizeStuckOperation(
+  operation: string | null | undefined,
+  stepStatuses: Record<string, HorizonTransactionStatus | "LOOKUP_FAILED">,
+): string {
+  const landed = Object.entries(stepStatuses)
+    .filter(([, status]) => status === "SUCCESS")
+    .map(([step]) => step);
+  if (landed.length === 0) return "Next attempt will take over the claim.";
+  if (operation === "fundEscrow" && landed.every((step) => step === "fundEscrow")) {
+    return "Funding transaction landed; retry or reconcile to finish the DB side.";
+  }
+  const resumable = operation ? RESUMABLE_STEPS_BY_OP[operation] : undefined;
+  const nonResumable = landed.filter((step) => !resumable?.has(step));
+  if (nonResumable.length > 0) {
+    return `Non-resumable step(s) landed (${nonResumable.join(", ")}); manual reconciliation required.`;
+  }
+  return `First step(s) landed (${landed.join(", ")}); next attempt will resume.`;
+}
+
 type EscrowRowResult =
   | { finding: ReconciliationFinding; checked: boolean; simulated: boolean }
   | { finding: null; checked: boolean; simulated: boolean };
@@ -246,16 +295,30 @@ export async function reconcileEscrows(
     for (let offset = 0; offset < page.length; offset += concurrency) {
       if (offset > 0 && outOfBudget()) break;
       const chunk = page.slice(offset, offset + concurrency);
-      const statuses = await Promise.all(
+      const checkedChunk = await Promise.all(
         chunk.map(async (deposit) => {
-          if (!deposit.escrowOperationTxHash) return null;
-          return txStatus(deposit.escrowOperationTxHash).catch(
-            () => "LOOKUP_FAILED" as const,
+          const steps = parseOperationSteps(deposit);
+          if (steps.size === 0) {
+            return { txStatus: null as HorizonTransactionStatus | "LOOKUP_FAILED" | null, stepStatuses: undefined };
+          }
+          const entries = await Promise.all(
+            [...steps].map(async ([step, hash]) => {
+              const status = await txStatus(hash).catch(() => "LOOKUP_FAILED" as const);
+              return { step, hash, status };
+            }),
           );
+          const stepStatuses = Object.fromEntries(entries.map((e) => [e.step, e.status]));
+          const latestEntry = deposit.escrowOperationTxHash
+            ? entries.find((e) => e.hash === deposit.escrowOperationTxHash)
+            : entries[entries.length - 1];
+          return {
+            txStatus: latestEntry?.status ?? null,
+            stepStatuses,
+          };
         }),
       );
       chunk.forEach((deposit, index) => {
-        const status = statuses[index];
+        const { txStatus: latestStatus, stepStatuses } = checkedChunk[index];
         findings.push({
           type: "STUCK_OPERATION",
           depositRequestId: deposit.id,
@@ -263,11 +326,11 @@ export async function reconcileEscrows(
           contractId: deposit.escrowRecord?.contractId ?? null,
           operation: deposit.escrowOperation ?? null,
           txHash: deposit.escrowOperationTxHash ?? null,
-          txStatus: status,
-          detail:
-            status === "SUCCESS"
-              ? "Transaction landed; finish the DB side manually."
-              : "Next attempt will take over the claim.",
+          txStatus: latestStatus,
+          ...(stepStatuses ? { stepStatuses } : {}),
+          detail: stepStatuses
+            ? summarizeStuckOperation(deposit.escrowOperation, stepStatuses)
+            : "Next attempt will take over the claim.",
         });
       });
       examined += chunk.length;

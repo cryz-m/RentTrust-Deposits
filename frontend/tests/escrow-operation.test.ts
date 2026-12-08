@@ -14,6 +14,9 @@ import {
 import { cancelDepositBeforeCheckIn } from "../server/deposits/lifecycle.ts";
 import { resolveDisputeSplit } from "../server/deposits/mediation.ts";
 import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
+import { recordArrivalCheckIn } from "../server/deposits/arrival.ts";
+import { proposePartialClaim } from "../server/deposits/claim.ts";
+import { respondToPartialClaim } from "../server/deposits/claim-response.ts";
 import type { HorizonTransactionStatus } from "../server/stellar/transactions.ts";
 import { createE2EDeps } from "./helpers/e2e-harness.ts";
 import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
@@ -985,4 +988,159 @@ test("fundTxHash is the signed inner hash on the normal path, the same one a rec
     if (previous === undefined) delete process.env.STELLAR_SPONSOR_SECRET_KEY;
     else process.env.STELLAR_SPONSOR_SECRET_KEY = previous;
   }
+});
+
+test("fund commits FUNDED then claim.complete() fails: release succeeds while re-fund stays 409", async () => {
+  const { deps, depositId, row, sentOps, store, tw } = await setupDeposit();
+  await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+
+  const realUpdateMany = store.depositRequest.updateMany;
+  let failClear = true;
+  store.depositRequest.updateMany = async (args) => {
+    if (failClear && args.data.escrowOperation === null) {
+      failClear = false;
+      throw new Error("connection lost clearing fund claim");
+    }
+    return realUpdateMany(args);
+  };
+
+  await assert.rejects(
+    () => fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps),
+    /clearing fund claim/,
+  );
+  assert.equal(row().status, "FUNDED");
+  assert.equal(row().escrowOperation, "fundEscrow");
+  assert.equal(sentOps("fundEscrow"), 1);
+
+  // Re-funding is still rejected (FUNDED != PENDING_FUND).
+  await assert.rejects(
+    () =>
+      fundDepositEscrow(
+        { depositRequestId: depositId, ...GUEST },
+        { ...deps, escrowOperation: { txStatus: landedOnHorizon(tw.sent) } },
+      ),
+    is409,
+  );
+  assert.equal(sentOps("fundEscrow"), 1);
+
+  // A subsequent release takes over the already-committed fund claim and succeeds.
+  const released = await approveAndReleaseDeposit(
+    { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+    { ...deps, escrowOperation: { txStatus: landedOnHorizon(tw.sent) } },
+  );
+  assert.equal(row().status, "RELEASED");
+  assert.equal(row().escrowOperation, null);
+  assert.ok(released.releaseTxHash);
+  assert.equal(sentOps("fundEscrow"), 1);
+});
+
+test("guest dispute lands startDispute then crashes: mediation resumes without reopening dispute", async () => {
+  const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  await store.depositRequest.update({
+    where: { id: depositId },
+    data: { assignedMediatorId: "med_1", status: "CLAIM_PROPOSED" },
+  });
+  await store.claimDispute.create({
+    data: {
+      id: "claim_1",
+      depositRequestId: depositId,
+      proposedById: "host_1",
+      claimedAmount: 75,
+      currency: "USDC",
+      reason: "[DAMAGE] Scratched table",
+      status: "PROPOSED",
+    },
+  });
+
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("db lost after startDispute");
+    },
+  };
+  await assert.rejects(
+    () =>
+      respondToPartialClaim(
+        {
+          depositRequestId: depositId,
+          actorId: "guest_1",
+          actorEmail: "guest@renttrust.cr",
+          actorRole: "GUEST",
+          action: "DISPUTE",
+          note: "Already scratched",
+        },
+        crashing,
+      ),
+    /db lost after startDispute/,
+  );
+  assert.equal(row().status, "CLAIM_PROPOSED");
+  assert.equal(row().escrowOperation, "dispute");
+  assert.equal(sentOps("startDispute"), 1);
+
+  const resolved = await resolveDisputeSplit(
+    {
+      depositRequestId: depositId,
+      mediatorId: "med_1",
+      mediatorRole: "ADMIN_MEDIATOR",
+      hostAmount: 75,
+      guestAmount: 175,
+      justification: "Shared responsibility",
+    },
+    { ...deps, escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow } },
+  );
+  assert.equal(sentOps("startDispute"), 1, "must not re-submit startDispute");
+  assert.equal(sentOps("resolveDispute"), 1);
+  assert.equal(row().status, "RESOLVED_SPLIT");
+  assert.equal(row().escrowOperation, null);
+  assert.ok(resolved.releaseTxHash);
+});
+
+test("check-in and claim proposal reject with 409 when an escrow operation is in progress", async () => {
+  const { depositId, row, store } = await fundedDeposit();
+  await store.depositRequest.update({
+    where: { id: depositId },
+    data: { escrowOperation: "cancel", escrowOperationStartedAt: new Date() },
+  });
+
+  await assert.rejects(
+    () =>
+      recordArrivalCheckIn(
+        { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
+        { db: store as never },
+      ),
+    is409,
+  );
+  assert.equal(row().status, "FUNDED");
+
+  const ev = await store.evidenceFile.create({
+    data: {
+      depositRequestId: depositId,
+      uploaderId: "host_1",
+      uploaderRole: "HOST",
+      stage: "CHECKOUT_CLAIM",
+      storageKey: "deposits/dep/ev.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 100,
+      sha256Hash: "a".repeat(64),
+      verifiedAt: new Date(),
+    },
+  });
+  await assert.rejects(
+    () =>
+      proposePartialClaim(
+        {
+          depositRequestId: depositId,
+          actorId: "host_1",
+          actorRole: "HOST",
+          category: "DAMAGE",
+          claimedAmount: 50,
+          reason: "Broken chair",
+          evidenceFileIds: [ev.id],
+        },
+        { db: store as never },
+      ),
+    is409,
+  );
+  assert.equal(row().status, "FUNDED");
+  assert.equal([...store.claims.values()].filter((c) => c.depositRequestId === depositId).length, 0);
 });

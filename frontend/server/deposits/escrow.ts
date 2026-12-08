@@ -135,7 +135,7 @@ async function deployWithClaim(
   deposit: DepositWithRelations & { guest: DepositParty },
   ctx: Pick<Awaited<ReturnType<typeof resolveCtx>>, "db" | "tx" | "platformAddress" | "transitionStatus"> & {
     actorId: string; actorRole: EscrowActorRole;
-    recordTx: (txHash: string) => Promise<void>;
+    recordTx: (txHash: string, step?: string) => Promise<void>;
     markSubmitting: () => Promise<void>;
   },
 ) {
