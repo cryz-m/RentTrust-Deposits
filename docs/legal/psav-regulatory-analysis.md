@@ -55,8 +55,8 @@ Art. 15 quater, items a) to j), plus the paragraphs after them, require:
 
 | Duty | Statute anchor | Current state in the product |
 | --- | --- | --- |
-| Customer and beneficial-owner identification and due diligence | a) | Not built. Only `TERMS_ACCEPTED` is enforced before funding. |
-| Records that allow transactions to be reconstructed | b) | Partial: on-chain hashes and deposit events exist. There is no export for authorities. |
+| Customer and beneficial-owner identification and due diligence | a) | Partial. KYC identity capture exists (encrypted document ID, mediator verification, retention; see [kyc-pii.md](../kyc-pii.md)), but it is not required to fund: `fundDepositEscrow` only checks `TERMS_ACCEPTED`. No beneficial-owner capture. |
+| Records that allow transactions to be reconstructed | b) | Partial: on-chain hashes, deposit events and `AuditEvent` records for holds, screening decisions and KYC access exist ([compliance-controls.md](../compliance-controls.md)). There is no export for authorities. KYC retention is a configured default (`KYC_RETENTION_DAYS`, 365 days) that has not been validated against AML record-keeping duties. |
 | PEP controls | c) | Not built |
 | New-technology risk controls | d) | Not built |
 | Controls on virtual-asset transfers (travel rule, FATF standard) | e), and the paragraph after j) | Not built |
@@ -64,11 +64,11 @@ Art. 15 quater, items a) to j), plus the paragraphs after them, require:
 | Enhanced controls for high-risk countries | h) | Not built |
 | Suspicious transaction reports, including attempts, to the UIF-ICD, kept confidential | i), j), art. 25 | No process |
 | Documented and updated risk assessment | Paragraph after the definitions | None |
-| Immediate freezing of assets of designated persons, and a ban on dealing with them | Paragraph on transfers | Not designed. The contract has no freeze function. Opening a dispute blocks `releaseFunds`, but we have not designed or tested that as a freeze. |
+| Immediate freezing of assets of designated persons, and a ban on dealing with them | Paragraph on transfers | Partial, off-chain only. Admin holds (`DepositHold`, dual control), the release guard and the compliance kill switch block every release path the platform signs ([compliance-controls.md](../compliance-controls.md)). The sanctions screening gate runs only in the auto-release cron, and only a `manual` provider (always pending) and a dev/test no-op exist; there is no real screening provider. The contract has no freeze function. Opening a dispute blocks `releaseFunds`, but we have not designed or tested that as a freeze. |
 | Compliance officer, or a structure SUGEF authorises instead | Risk-based paragraph | Not appointed |
 | No clients that are companies with bearer shares | Art. 16 f) | Not checked |
 
-The freezing duty is a design question for the escrow, and should go to an ADR.
+The freezing duty is a design question for the escrow, and should go to an ADR. The rows above were checked against `frontend/` on 2026-12-08; rows marked "Not built" or "No process" have no matching code.
 
 ## 4. Limits and thresholds
 
@@ -80,7 +80,7 @@ The freezing duty is a design question for the escrow, and should go to an ADR.
   - aggregation of related deposits so a large amount cannot be split to stay under a threshold;
   - a hard block on funding when KYC is missing, enforced the same way `TERMS_ACCEPTED` is enforced today.
 
-None of these controls is implemented. The checklist item is still open in [legal-compliance-cr.md](legal-compliance-cr.md).
+None of these controls is implemented. KYC capture exists but is not a funding precondition. The checklist item is still open in [legal-compliance-cr.md](legal-compliance-cr.md).
 
 ## 5. Sanctions (art. 81 as reformed)
 
