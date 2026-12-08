@@ -6,6 +6,7 @@ import {
   eraseKycRecord,
   getKycRecord,
   reviewKycVerification,
+  saveCustomerIdentity,
   setKycLegalHold,
   submitKycDocument,
 } from "../server/kyc/service.ts";
@@ -194,6 +195,68 @@ test("legal hold blocks erasure and retention, then release allows immediate era
     { db: store },
   );
   assert.equal(secondErase.erased, false);
+});
+
+test("legal hold rejects replacing a customer's identity through saveCustomerIdentity", async () => {
+  const store = setup();
+  const submitted = await submit(store);
+  const customerId = submitted.customer.id;
+  await setKycLegalHold(
+    { customerId, actorId: "med_1", actorRole: "ADMIN_MEDIATOR", legalHold: true, reason: "Litigation hold", now: NOW },
+    { db: store },
+  );
+  const original = store.customers.get(customerId);
+  assert.ok(original);
+
+  // The in-memory store does not execute SQL. This wrapper simulates the
+  // Postgres trigger from migration 20261207120000 for the identity columns and
+  // proves saveCustomerIdentity propagates the integrity violation instead of
+  // swallowing it. The trigger itself is covered by the SQL assertion test and
+  // manual Postgres verification, not by this test.
+  const triggeredStore = {
+    ...store,
+    customer: {
+      ...store.customer,
+      update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const existing = store.customers.get(where.id)!;
+        const identityColumns = [
+          "userId",
+          "email",
+          "documentType",
+          "documentIdCiphertext",
+          "documentIdHash",
+          "documentIdLast4",
+        ];
+        const replaced = identityColumns.some(
+          (column) =>
+            column in data &&
+            data[column] !== (existing as unknown as Record<string, unknown>)[column],
+        );
+        if (existing.legalHold && replaced) {
+          throw new Error("Customer is under legal hold and identity data cannot be changed");
+        }
+        return store.customer.update({ where, data });
+      },
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      saveCustomerIdentity({
+        db: triggeredStore,
+        email: "guest@example.com",
+        documentType: "PASSPORT",
+        documentId: "9-9999-9999",
+        now: NOW,
+      }),
+    /under legal hold and identity data cannot be changed/,
+  );
+
+  const stored = store.customers.get(customerId);
+  assert.equal(stored?.documentType, original.documentType);
+  assert.equal(stored?.documentIdCiphertext, original.documentIdCiphertext);
+  assert.equal(stored?.documentIdHash, original.documentIdHash);
+  assert.equal(stored?.documentIdLast4, original.documentIdLast4);
 });
 
 test("retention erases only due, non-held records and leaves future records untouched", async () => {
