@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { DepositStatus } from "../lib/deposit-state-machine.ts";
+import { computePolicySettlement } from "../lib/fee-policy.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { approveAndReleaseDeposit, type ReleaseDepositDeps } from "../server/deposits/release.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
@@ -57,6 +58,8 @@ test("approveAndReleaseDeposit: host approves, platform release signer releases,
   assert.equal(res.escrow.releasedToGuestAmount, 246.75);
   assert.equal(res.escrow.feesWithheldAmount, 3.25);
   assert.deepEqual(payouts, [{ amountUsd: 248.375, destinationPublicKey: tw.userKey("guest_1").publicKey() }]);
+  const shown = computePolicySettlement({ depositGross: 250, retainedGross: 0, platformFeePercent: 1 }).guestNet;
+  assert.equal(payouts[0].amountUsd, shown, "payout equals the net the guest UI displays");
   assert.match(String(res.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(res.escrow.releaseTxHash, res.releaseTxHash);
   assert.ok(res.escrow.resolvedAt instanceof Date);

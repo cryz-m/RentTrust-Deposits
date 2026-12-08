@@ -120,7 +120,7 @@ Cuando un huésped paga con tarjeta y abre un contracargo ante su banco emisor:
   - Total fees (`1.3%`): `₡3,250` → 50/50 = `₡1,625` huésped / `₡1,625` anfitrión.
   - Si se liquidó en USDC y el tipo de cambio del momento varía, se convierte al **tipo de cambio vigente del día de devolución**.
   - IVA: **No sujeto a IVA.**
-- **Caso B — Cancela 1 día antes del check-in (menos de 48 horas, cancela el huésped):**
+- **Caso B — Cancela el huésped con menos de 48 horas de anticipación al check-in:**
   - **No reembolsable al huésped.**
   - Monto retenido para el anfitrión: `₡250,000` bruto menos su parte de fees (`₡1,625`) y la parte del huésped (`₡1,625` deducidos on-chain = `₡246,750` neto on-chain).
   - IVA: **Sujeto a 13% IVA** (factura electrónica emitida por el alojamiento).

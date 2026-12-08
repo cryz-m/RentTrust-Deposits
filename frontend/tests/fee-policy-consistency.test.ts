@@ -208,6 +208,34 @@ test("host cancelling under 48h refunds the guest the 50/50 net and never forfei
   assert.equal(h.payouts[0].amountUsd, receipt.refundedNetAmount, "payout matches the fiscal receipt");
 });
 
+test("mediator cancelling under 48h refunds the guest and never forfeits to the host", async () => {
+  const h = createCancelHarness({ checkInAt: LATE_CHECK_IN });
+  const base = h.deps.db!.depositRequest.findUnique;
+  h.deps.db!.depositRequest.findUnique = async (args) => ({ ...((await base(args)) as object), assignedMediatorId: "admin_1" }) as never;
+  const res = await cancelDepositBeforeCheckIn(
+    { depositRequestId: "dep_late", actorId: "admin_1", actorRole: "ADMIN_MEDIATOR", reason: "Mediation", now: NOW },
+    h.deps,
+  );
+  assert.equal(res.refunded, true);
+  assert.equal(res.cancellationPolicy.recipient, "GUEST");
+  assert.equal(h.payouts.length, 1);
+  assert.equal(h.payouts[0].beneficiaryReference, "guest@example.com");
+  assert.equal(h.payouts[0].amountUsd, 298.05);
+});
+
+test("a missing check-in date never forfeits the deposit to the host", async () => {
+  const h = createCancelHarness({ checkInAt: LATE_CHECK_IN });
+  const base = h.deps.db!.depositRequest.findUnique;
+  h.deps.db!.depositRequest.findUnique = async (args) => ({ ...((await base(args)) as object), checkInAt: null }) as never;
+  const res = await cancelDepositBeforeCheckIn(
+    { depositRequestId: "dep_late", actorId: "guest_1", actorRole: "GUEST", now: NOW },
+    h.deps,
+  );
+  assert.equal(res.refunded, true);
+  assert.equal(h.payouts.length, 1);
+  assert.equal(h.payouts[0].beneficiaryReference, "guest@example.com");
+});
+
 test("an unreadable check-in date fails closed instead of forfeiting the deposit", async () => {
   const h = createCancelHarness({ checkInAt: "not-a-date" });
   await assert.rejects(

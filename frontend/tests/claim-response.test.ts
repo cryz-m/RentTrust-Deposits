@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { computePolicySettlement } from "../lib/fee-policy.ts";
 import { escalateExpiredClaims, getGuestClaimDeadline, respondToPartialClaim, type ClaimResponseDeps, type EscalateClaimsDeps } from "../server/deposits/claim-response.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
@@ -55,6 +56,8 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
   assert.match(String(escrow.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(escrow.feesWithheldAmount, 2.6);
   assert.deepEqual(payouts, [{ amountUsd: 133.7, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
+  const shown = computePolicySettlement({ depositGross: 200, retainedGross: 65, platformFeePercent: 1 }).guestNet;
+  assert.equal(payouts[0].amountUsd, shown, "payout equals the net the guest UI displays");
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "CLAIM_ACCEPTED_SPLIT" });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" }]);
