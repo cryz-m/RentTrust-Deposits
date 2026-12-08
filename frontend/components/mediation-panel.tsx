@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { POST_CONFLICT_RAC_NOTICE } from "@/lib/legal-cr";
 
 interface DisputeCase {
   id: string;
@@ -18,9 +19,18 @@ interface DisputeCase {
   }>;
   claimsDisputes: Array<{
     id: string;
+    status: string;
     claimedAmount: string;
     reason: string;
     guestResponseNote: string | null;
+    proposedHostAmount?: string | null;
+    proposedGuestAmount?: string | null;
+    proposedResolutionAt?: string | null;
+    hostResolutionConsentAt?: string | null;
+    guestResolutionConsentAt?: string | null;
+    appealDeadlineAt?: string | null;
+    appealedAt?: string | null;
+    appealReason?: string | null;
     resolvedHostAmount?: string | null;
     resolvedGuestAmount?: string | null;
     mediatorResolutionNote?: string | null;
@@ -28,9 +38,22 @@ interface DisputeCase {
 }
 
 const STATUS_LABELS: Record<string, string> = {
-  DISPUTE_OPEN: "Disputa abierta",
+  DISPUTE_OPEN: "En revisión interna",
   CLAIM_PROPOSED: "Reclamo propuesto",
   RESOLVED_SPLIT: "Split resuelto",
+};
+
+const fmtDateTime = (iso: string | null | undefined) => {
+  if (!iso) return null;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleDateString("es-CR", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
 };
 
 export function MediationPanel() {
@@ -43,14 +66,26 @@ export function MediationPanel() {
   const [notice, setNotice] = useState("");
 
   function applyDisputes(data: { disputes?: DisputeCase[]; error?: string }, ok: boolean) {
-    if (!ok) return setError(data.error ?? "No pudimos cargar los casos en disputa.");
+    if (!ok) return setError(data.error ?? "No pudimos cargar los casos en revisión interna.");
     const list = data.disputes ?? [];
     setCases(list);
     setHostSplits((prev) => {
       const next = { ...prev };
-      for (const item of list)
-        if (next[item.id] === undefined)
-          next[item.id] = String(Number(item.claimsDisputes[0]?.claimedAmount ?? 0));
+      for (const item of list) {
+        if (next[item.id] === undefined) {
+          const claim = item.claimsDisputes[0];
+          next[item.id] = String(Number(claim?.proposedHostAmount ?? claim?.claimedAmount ?? 0));
+        }
+      }
+      return next;
+    });
+    setNotes((prev) => {
+      const next = { ...prev };
+      for (const item of list) {
+        if (next[item.id] === undefined && item.claimsDisputes[0]?.mediatorResolutionNote) {
+          next[item.id] = item.claimsDisputes[0].mediatorResolutionNote;
+        }
+      }
       return next;
     });
   }
@@ -66,7 +101,7 @@ export function MediationPanel() {
         if (active) applyDisputes(data, ok);
       })
       .catch(() => {
-        if (active) setError("Error de red al cargar disputas.");
+        if (active) setError("Error de red al cargar los casos de revisión interna.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -76,11 +111,51 @@ export function MediationPanel() {
     };
   }, []);
 
-  async function handleResolve(item: DisputeCase) {
+  async function reloadCases() {
+    const reload = await fetch("/api/admin/disputes");
+    applyDisputes(
+      (await reload.json()) as { disputes?: DisputeCase[]; error?: string },
+      reload.ok,
+    );
+    return reload.ok;
+  }
+
+  async function handlePropose(item: DisputeCase) {
     const total = Number(item.amount);
     const hostAmount = Number(hostSplits[item.id] ?? 0);
     const guestAmount = Number((total - hostAmount).toFixed(6));
     const justification = (notes[item.id] ?? "").trim();
+    if (!justification)
+      return setError("Ingresa una justificación obligatoria para proponer la resolución.");
+    setSubmittingId(item.id);
+    setError(null);
+    setNotice("");
+    try {
+      const res = await fetch(`/api/admin/disputes/${item.id}/propose`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hostAmount, guestAmount, justification }),
+      });
+      const data = (await res.json()) as { error?: string };
+      if (!res.ok) return setError(data.error ?? "No pudimos registrar la propuesta.");
+      if (await reloadCases())
+        setNotice(
+          "Propuesta de revisión interna enviada. Se notificó a ambas partes (plazo de apelación de 72h).",
+        );
+    } catch {
+      setError("Error de red al proponer la resolución.");
+    } finally {
+      setSubmittingId(null);
+    }
+  }
+
+  async function handleResolve(item: DisputeCase) {
+    const claim = item.claimsDisputes[0];
+    const hostAmount = Number(claim?.proposedHostAmount ?? hostSplits[item.id] ?? 0);
+    const guestAmount = Number(
+      claim?.proposedGuestAmount ?? Number((Number(item.amount) - hostAmount).toFixed(6)),
+    );
+    const justification = (claim?.mediatorResolutionNote ?? notes[item.id] ?? "").trim();
     if (!justification)
       return setError("Ingresa una justificación obligatoria para ejecutar la resolución.");
     setSubmittingId(item.id);
@@ -94,13 +169,8 @@ export function MediationPanel() {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) return setError(data.error ?? "No pudimos ejecutar la resolución.");
-      const reload = await fetch("/api/admin/disputes");
-      applyDisputes(
-        (await reload.json()) as { disputes?: DisputeCase[]; error?: string },
-        reload.ok,
-      );
-      if (reload.ok)
-        setNotice("Resolución ejecutada correctamente. Las partes recibirán la notificación.");
+      if (await reloadCases())
+        setNotice("Resolución consentida ejecutada correctamente. Las partes recibirán la notificación.");
     } catch {
       setError("Error de red al resolver la disputa.");
     } finally {
@@ -114,15 +184,28 @@ export function MediationPanel() {
         role="status"
         className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-600"
       >
-        Cargando casos de mediación...
+        Cargando casos de revisión interna...
       </div>
     );
 
   return (
     <div className="space-y-4">
+      <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+        <strong>Revisión interna (Ley N.º 7727):</strong> El revisor interno no actúa como mediador
+        acreditado ni árbitro. Toda propuesta requiere consentimiento bilateral de anfitrión y
+        huésped antes de ejecutar un split on-chain, y puede ser apelada dentro de 72 horas.
+      </div>
       <p role="status" className="sr-only">
         {notice}
       </p>
+      {notice && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"
+        >
+          {notice}
+        </div>
+      )}
       {error && (
         <div
           role="alert"
@@ -143,6 +226,12 @@ export function MediationPanel() {
           const claim = item.claimsDisputes[0];
           const arrival = item.evidenceFiles.filter((f) => f.stage === "ARRIVAL_2H");
           const disputeFiles = item.evidenceFiles.filter((f) => f.stage !== "ARRIVAL_2H");
+          const isAppealed = claim?.status === "APPEALED" || Boolean(claim?.appealedAt);
+          const hasProposal = claim?.status === "PROPOSED_RESOLUTION";
+          const hostConsented = Boolean(claim?.hostResolutionConsentAt);
+          const guestConsented = Boolean(claim?.guestResolutionConsentAt);
+          const bothConsented = hostConsented && guestConsented;
+
           return (
             <article
               key={item.id}
@@ -204,14 +293,76 @@ export function MediationPanel() {
                   )}
                 </div>
               </div>
+
               {item.status === "RESOLVED_SPLIT" ? (
                 <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs text-emerald-800">
-                  Resuelto: Alojamiento {Number(claim?.resolvedHostAmount ?? 0).toFixed(2)} ·
-                  Huésped {Number(claim?.resolvedGuestAmount ?? 0).toFixed(2)} {item.currency}.{" "}
+                  Resuelto con consentimiento bilateral: Alojamiento{" "}
+                  {Number(claim?.resolvedHostAmount ?? 0).toFixed(2)} · Huésped{" "}
+                  {Number(claim?.resolvedGuestAmount ?? 0).toFixed(2)} {item.currency}.{" "}
                   {claim?.mediatorResolutionNote}
+                </p>
+              ) : isAppealed ? (
+                <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-900">
+                  <p className="font-semibold">
+                    Resolución apelada · Liquidación on-chain bloqueada
+                  </p>
+                  {claim?.appealReason && <p>Motivo: {claim.appealReason}</p>}
+                  <p className="text-rose-800">
+                    {POST_CONFLICT_RAC_NOTICE.summary} ({POST_CONFLICT_RAC_NOTICE.leyRef})
+                  </p>
+                </div>
+              ) : item.status === "CLAIM_PROPOSED" ? (
+                <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
+                  Reclamo pendiente de respuesta del huésped (ventana de 48h). Cuando pase a
+                  revisión interna podrás emitir una propuesta.
                 </p>
               ) : (
                 <div className="space-y-3 border-t border-slate-100 pt-3">
+                  {hasProposal && (
+                    <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold">
+                          Propuesta activa: Alojamiento{" "}
+                          {Number(claim.proposedHostAmount ?? 0).toFixed(2)} · Huésped{" "}
+                          {Number(claim.proposedGuestAmount ?? 0).toFixed(2)} {item.currency}
+                        </p>
+                        {claim.appealDeadlineAt && (
+                          <span>Límite apelación: {fmtDateTime(claim.appealDeadlineAt)}</span>
+                        )}
+                      </div>
+                      <p>Justificación: {claim.mediatorResolutionNote}</p>
+                      <div className="flex flex-wrap gap-2">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-medium ${hostConsented ? "bg-emerald-100 text-emerald-800" : "bg-white text-slate-700"}`}
+                        >
+                          Alojamiento: {hostConsented ? "Consentido" : "Pendiente"}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 font-medium ${guestConsented ? "bg-emerald-100 text-emerald-800" : "bg-white text-slate-700"}`}
+                        >
+                          Huésped: {guestConsented ? "Consentido" : "Pendiente"}
+                        </span>
+                      </div>
+                      {bothConsented ? (
+                        <button
+                          type="button"
+                          disabled={submittingId === item.id}
+                          onClick={() => void handleResolve(item)}
+                          className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+                        >
+                          {submittingId === item.id
+                            ? "Ejecutando..."
+                            : "Ejecutar liquidación consentida on-chain"}
+                        </button>
+                      ) : (
+                        <p className="text-amber-900">
+                          Esperando consentimiento bilateral de anfitrión y huésped antes de
+                          ejecutar el split on-chain.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center gap-3 text-sm">
                     <label className="flex items-center gap-2">
                       Alojamiento{" "}
@@ -236,27 +387,31 @@ export function MediationPanel() {
                     </span>
                   </div>
                   <label
-                    htmlFor={`mediation-note-${item.id}`}
+                    htmlFor={`internal-review-note-${item.id}`}
                     className="block text-xs font-medium text-slate-700"
                   >
-                    Justificación de la resolución
+                    Justificación de la propuesta de revisión interna
                   </label>
                   <textarea
-                    id={`mediation-note-${item.id}`}
+                    id={`internal-review-note-${item.id}`}
                     required
                     rows={2}
                     value={notes[item.id] ?? ""}
                     onChange={(e) => setNotes((p) => ({ ...p, [item.id]: e.target.value }))}
-                    placeholder="Justificación obligatoria de la resolución..."
+                    placeholder="Justificación obligatoria de la propuesta..."
                     className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                   />
                   <button
                     type="button"
                     disabled={submittingId === item.id}
-                    onClick={() => void handleResolve(item)}
-                    className="min-h-[40px] rounded-xl bg-emerald-700 px-4 text-sm font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+                    onClick={() => void handlePropose(item)}
+                    className="min-h-[40px] rounded-xl bg-slate-900 px-4 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60"
                   >
-                    {submittingId === item.id ? "Ejecutando..." : "Ejecutar resolución"}
+                    {submittingId === item.id
+                      ? "Enviando propuesta..."
+                      : hasProposal
+                        ? "Actualizar propuesta (reinicia consentimientos)"
+                        : "Proponer resolución (requiere consentimiento bilateral)"}
                   </button>
                 </div>
               )}

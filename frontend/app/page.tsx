@@ -23,7 +23,7 @@ const FLOW_STEPS = [
   },
   {
     step: "3",
-    title: "Liberación automática o mediación",
+    title: "Liberación automática o revisión interna",
     description:
       "Al finalizar la ventana de revisión tras el check-out, el depósito vuelve al huésped salvo reclamo con evidencia.",
   },

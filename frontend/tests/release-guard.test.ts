@@ -109,8 +109,12 @@ function createMediationHarness(holdStore: HoldStore) {
   const tw = createEscrowTestDeps({ platformFeePercent: 1, balance: 200 });
   const transitions: Array<Record<string, unknown>> = [];
   const claim = {
-    id: "cl_1", claimedAmount: "70.000000", reason: "Damaged sofa", status: "DISPUTED",
+    id: "cl_1", claimedAmount: "70.000000", reason: "Damaged sofa", status: "PROPOSED_RESOLUTION",
     guestResponseNote: "Pre-existing stain", createdAt: new Date("2026-06-01T12:00:00Z"),
+    proposedHostAmount: "50.000000", proposedGuestAmount: "150.000000",
+    proposedResolutionAt: new Date("2026-06-02T12:00:00Z"),
+    hostResolutionConsentAt: new Date("2026-06-02T13:00:00Z"),
+    guestResolutionConsentAt: new Date("2026-06-02T14:00:00Z"),
   };
   const escrow = {
     id: "esc_1", contractId: "C_1", approverAddress: tw.userKey("h_1").publicKey(),
@@ -341,7 +345,7 @@ test("mediation split is blocked by an active hold before resolveDispute", async
   assert.deepEqual(tw.sent, []);
   assert.deepEqual(transitions, []);
   assert.equal(deposit.status, "DISPUTE_OPEN");
-  assert.equal(claim.status, "DISPUTED");
+  assert.equal(claim.status, "PROPOSED_RESOLUTION");
   assert.equal(escrow.releaseTxHash, null);
   const audit = holdAudit(holdStore.audits);
   assert.equal(audit?.actorId, "m_1");
@@ -362,7 +366,7 @@ test("mediation split is blocked with 423 by the kill switch before resolveDispu
   assert.deepEqual(tw.sent, []);
   assert.deepEqual(transitions, []);
   assert.equal(deposit.status, "DISPUTE_OPEN");
-  assert.equal(claim.status, "DISPUTED");
+  assert.equal(claim.status, "PROPOSED_RESOLUTION");
   assert.equal(escrow.releaseTxHash, null);
   const audit = killSwitchAudit(holdStore.audits);
   assert.equal(audit?.metadata?.operation, "mediation");

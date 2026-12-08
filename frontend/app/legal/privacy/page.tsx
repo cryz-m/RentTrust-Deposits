@@ -56,7 +56,7 @@ export default function PrivacyPage() {
             <li>
               <strong>Identificación y contacto:</strong> nombre, correo electrónico, teléfono,
               número de documento de identidad cuando se solicite, rol dentro de la plataforma
-              (huésped, anfitrión o administrador/mediador).
+              (huésped, anfitrión o administrador/revisor interno).
             </li>
             <li>
               <strong>Reservas y depósitos:</strong> fechas de ingreso y salida, propiedad, monto y

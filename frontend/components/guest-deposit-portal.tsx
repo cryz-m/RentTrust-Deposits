@@ -4,6 +4,10 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrivalEvidenceCard, type ArrivalEvidenceItem } from "@/components/arrival-evidence-card";
 import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
+import {
+  InternalReviewResolutionCard,
+  type InternalReviewClaimView,
+} from "@/components/internal-review-resolution-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
@@ -16,7 +20,15 @@ interface AuthenticatedDepositDetail {
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null; platformFeeBps?: number } | null;
-  latestClaim?: { id: string; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
+  latestClaim?: (InternalReviewClaimView & {
+    id: string;
+    status: string;
+    claimedAmount: number;
+    resolvedHostAmount?: number | null;
+    currency: string;
+    reason: string;
+    createdAt: string;
+  }) | null;
   evidenceSummary?: { total: number; byStage: Record<string, number> };
   arrivalEvidence?: ArrivalEvidenceItem[];
 }
@@ -233,11 +245,52 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         />
       )}
 
-      {deposit.status === "CLAIM_PROPOSED" && !detail && (
+      {(deposit.status === "CLAIM_PROPOSED" || deposit.status === "DISPUTE_OPEN") && !detail && (
         <div className="space-y-3">
-          <p className="text-center text-sm font-medium text-slate-700">Verifica tu correo para revisar el reclamo y responder.</p>
+          <p className="text-center text-sm font-medium text-slate-700">
+            {deposit.status === "DISPUTE_OPEN"
+              ? "Verifica tu correo para revisar la propuesta de revisión interna, consentir o apelar."
+              : "Verifica tu correo para revisar el reclamo y responder."}
+          </p>
           <OtpLoginCard role="GUEST" nextPath={`/d/${slug}`} onAuthenticated={setAuthUser} />
         </div>
+      )}
+
+      {deposit.status === "DISPUTE_OPEN" && detail && claim && (
+        <InternalReviewResolutionCard
+          depositId={detail.id}
+          currency={deposit.currency}
+          partyRole="GUEST"
+          claim={claim}
+          onUpdated={({ depositStatus, claim: patch }) =>
+            setDeposit((prev) => {
+              if (!prev) return prev;
+              const prevDetail = prev.authenticatedDetail;
+              return {
+                ...prev,
+                status: depositStatus,
+                ...(prevDetail && prevDetail.latestClaim
+                  ? {
+                      authenticatedDetail: {
+                        ...prevDetail,
+                        latestClaim: {
+                          ...prevDetail.latestClaim,
+                          ...patch,
+                          claimedAmount: Number(
+                            patch.claimedAmount ?? prevDetail.latestClaim.claimedAmount,
+                          ),
+                          ...(depositStatus === "RESOLVED_SPLIT" &&
+                          prevDetail.latestClaim.proposedHostAmount != null
+                            ? { resolvedHostAmount: Number(prevDetail.latestClaim.proposedHostAmount) }
+                            : {}),
+                        },
+                      },
+                    }
+                  : {}),
+              };
+            })
+          }
+        />
       )}
 
       {!isPostOnboarding && (

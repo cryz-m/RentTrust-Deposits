@@ -104,6 +104,8 @@ enum ClaimDisputeStatus {
   PROPOSED
   ACCEPTED_BY_GUEST
   DISPUTED
+  PROPOSED_RESOLUTION
+  APPEALED
   RESOLVED_SPLIT
   REJECTED
   CANCELLED
@@ -364,11 +366,20 @@ model ClaimDispute {
   status                 ClaimDisputeStatus @default(PROPOSED)
   guestRespondedAt       DateTime?
   guestResponseNote      String?
-  mediatorId             String?
-  mediatorResolutionNote String?
-  resolvedHostAmount     Decimal?           @db.Decimal(18, 6)
-  resolvedGuestAmount    Decimal?           @db.Decimal(18, 6)
-  resolvedAt             DateTime?
+  mediatorId               String?
+  mediatorResolutionNote   String?
+  proposedHostAmount       Decimal?           @db.Decimal(18, 6)
+  proposedGuestAmount      Decimal?           @db.Decimal(18, 6)
+  proposedResolutionAt     DateTime?
+  hostResolutionConsentAt  DateTime?
+  guestResolutionConsentAt DateTime?
+  appealDeadlineAt         DateTime?
+  appealedAt               DateTime?
+  appealedById             String?
+  appealReason             String?
+  resolvedHostAmount       Decimal?           @db.Decimal(18, 6)
+  resolvedGuestAmount      Decimal?           @db.Decimal(18, 6)
+  resolvedAt               DateTime?
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 

@@ -45,10 +45,15 @@ export default function LegalTermsPage() {
         </section>
 
         <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">4. Registro de consentimiento y disputas</h2>
+          <h2 className="text-base font-bold text-slate-900">4. Registro de consentimiento, revisión interna y RAC (Ley N.º 7727)</h2>
           <p>
             Al aceptar estos términos, se registra la versión vigente, fecha y hora exacta, dirección IP y agente de usuario como respaldo verificable. Las
-            disputas se resuelven con base en evidencia fotográfica de llegada y salida.
+            disputas se evalúan mediante un procedimiento de revisión interna no vinculante con base en evidencia fotográfica de llegada y salida.
+          </p>
+          <p>
+            Cualquier propuesta de distribución emitida por un revisor interno requiere el consentimiento expreso y bilateral de anfitrión y huésped antes de
+            ejecutar movimientos en el escrow. Cualquiera de las partes puede apelar por escrito dentro del plazo indicado, manteniendo los fondos en custodia
+            y dejando a salvo el sometimiento voluntario posterior al conflicto (opt-in) ante un centro RAC acreditado o la vía judicial conforme a la Ley N.º 7727.
           </p>
         </section>
 

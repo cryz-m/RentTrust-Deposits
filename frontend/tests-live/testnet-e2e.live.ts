@@ -14,7 +14,7 @@ import { respondToPartialClaim } from "../server/deposits/claim-response.ts";
 import { createDepositLink } from "../server/deposits/create.ts";
 import { deployDepositEscrow, fundDepositEscrow } from "../server/deposits/escrow.ts";
 import { cancelDepositBeforeCheckIn, extendDepositDates } from "../server/deposits/lifecycle.ts";
-import { resolveDisputeSplit } from "../server/deposits/mediation.ts";
+import { proposeInternalReviewResolution, recordPartyResolutionConsent } from "../server/deposits/mediation.ts";
 import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
 import { Keypair, getHorizonUrl, getNetworkPassphrase, getUsdcAsset, loadHorizonAccount, submitToHorizon } from "../server/stellar/transactions.ts";
 import { DeterministicTestnetWalletProvider, ensureUserEmbeddedWallet, signUserTransactionXdr } from "../server/wallet/embedded-wallet.ts";
@@ -170,7 +170,10 @@ test("Testnet scenario 4: partial claim -> guest disputes -> mediator split", { 
   await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "DISPUTE", note: "Key was in the lockbox" }, deps);
   // #97 scopes mediator actions to the assigned case; the fixture must assign the mediator explicitly.
   await store.depositRequest.update({ where: { id: depositId }, data: { assignedMediatorId: "med_1" } });
-  const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: AMOUNT * 0.3, guestAmount: AMOUNT * 0.7, justification: "Shared responsibility" }, deps);
+  await proposeInternalReviewResolution({ depositRequestId: depositId, reviewerId: "med_1", reviewerRole: "ADMIN_MEDIATOR", hostAmount: AMOUNT * 0.3, guestAmount: AMOUNT * 0.7, justification: "Shared responsibility" }, deps);
+  await recordPartyResolutionConsent({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, deps);
+  const resolved = await recordPartyResolutionConsent({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" }, deps);
+  if (!("releaseTxHash" in resolved)) throw new Error("Expected executed split");
   await expectOnChain(resolved.releaseTxHash, "mediated-split");
 });
 

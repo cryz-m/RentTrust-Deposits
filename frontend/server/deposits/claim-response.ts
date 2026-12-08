@@ -38,7 +38,7 @@ export interface ClaimResponseDeps extends EscrowTxDeps {
   isComplianceKillSwitchEnabled?: () => boolean;
 }
 
-/** The guest has this long to accept or dispute a claim before it escalates to mediation. */
+/** The guest has this long to accept or dispute a claim before it escalates to internal review. */
 export const GUEST_CLAIM_RESPONSE_HOURS = 48;
 export const getGuestClaimDeadline = (createdAt: Date | string, hours = GUEST_CLAIM_RESPONSE_HOURS) => new Date(new Date(createdAt).getTime() + hours * 3_600_000);
 
@@ -151,8 +151,8 @@ export interface EscalateClaimsDeps extends EscrowTxDeps {
 }
 
 /**
- * Claims the guest did not answer within the deadline go to mediation: the host (claimant) opens the
- * on-chain dispute and the deposit moves to DISPUTE_OPEN, where the mediator panel lists it.
+ * Claims the guest did not answer within the deadline go to internal review: the host (claimant) opens the
+ * on-chain dispute and the deposit moves to DISPUTE_OPEN, where the internal review panel lists it.
  */
 export async function escalateExpiredClaims({ now = new Date(), limit = 50 }: { now?: Date; limit?: number } = {}, deps?: EscalateClaimsDeps) {
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<EscalateClaimsDeps["db"]>);

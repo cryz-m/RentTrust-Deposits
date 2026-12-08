@@ -29,6 +29,16 @@ export interface AuthenticatedClaimDetail {
   currency: string;
   reason: string;
   createdAt: Date | string;
+  mediatorResolutionNote: string | null;
+  proposedHostAmount: number | null;
+  proposedGuestAmount: number | null;
+  proposedResolutionAt: Date | string | null;
+  hostResolutionConsentAt: Date | string | null;
+  guestResolutionConsentAt: Date | string | null;
+  appealDeadlineAt: Date | string | null;
+  appealedAt: Date | string | null;
+  appealedById: string | null;
+  appealReason: string | null;
 }
 
 export interface AuthenticatedDepositDetail {
@@ -112,6 +122,16 @@ export interface DepositViewRecord {
     currency: string;
     reason: string;
     createdAt: Date | string;
+    mediatorResolutionNote?: string | null;
+    proposedHostAmount?: unknown;
+    proposedGuestAmount?: unknown;
+    proposedResolutionAt?: Date | string | null;
+    hostResolutionConsentAt?: Date | string | null;
+    guestResolutionConsentAt?: Date | string | null;
+    appealDeadlineAt?: Date | string | null;
+    appealedAt?: Date | string | null;
+    appealedById?: string | null;
+    appealReason?: string | null;
   }>;
   evidenceFiles?: Array<{
     id: string;
@@ -195,6 +215,16 @@ export function buildAuthenticatedDepositDetail(record: DepositViewRecord): Auth
           currency: claim.currency,
           reason: claim.reason,
           createdAt: claim.createdAt,
+          mediatorResolutionNote: claim.mediatorResolutionNote ?? null,
+          proposedHostAmount: claim.proposedHostAmount != null ? Number(claim.proposedHostAmount) : null,
+          proposedGuestAmount: claim.proposedGuestAmount != null ? Number(claim.proposedGuestAmount) : null,
+          proposedResolutionAt: claim.proposedResolutionAt ?? null,
+          hostResolutionConsentAt: claim.hostResolutionConsentAt ?? null,
+          guestResolutionConsentAt: claim.guestResolutionConsentAt ?? null,
+          appealDeadlineAt: claim.appealDeadlineAt ?? null,
+          appealedAt: claim.appealedAt ?? null,
+          appealedById: claim.appealedById ?? null,
+          appealReason: claim.appealReason ?? null,
         }
       : null,
     evidenceSummary: { total: files.length, byStage },
