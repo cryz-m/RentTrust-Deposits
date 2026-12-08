@@ -34,3 +34,22 @@ test("public slug expiry uses the fixed TTL and enforces expiry with a 404-safe 
   assert.doesNotThrow(() => assertPublicSlugActive(expiresAt, now));
   assert.doesNotThrow(() => assertPublicSlugActive(null, now));
 });
+
+test("isPublicDepositLinkActive returns false for blank, unknown and expired slugs", async () => {
+  const { isPublicDepositLinkActive } = await import("../server/deposits/public-link.ts");
+  const rows: Record<string, { publicSlugExpiresAt: Date | null }> = {
+    live: { publicSlugExpiresAt: new Date(Date.now() + 60_000) },
+    forever: { publicSlugExpiresAt: null },
+    old: { publicSlugExpiresAt: new Date(Date.now() - 60_000) },
+  };
+  const db = {
+    depositRequest: { findUnique: async ({ where }: { where: { publicSlug: string } }) => rows[where.publicSlug] ?? null },
+  };
+  assert.equal(await isPublicDepositLinkActive("live", db), true);
+  assert.equal(await isPublicDepositLinkActive(" live ", db), true);
+  assert.equal(await isPublicDepositLinkActive("forever", db), true);
+  assert.equal(await isPublicDepositLinkActive("no-existe", db), false);
+  assert.equal(await isPublicDepositLinkActive("old", db), false);
+  assert.equal(await isPublicDepositLinkActive("   ", db), false);
+  assert.equal(await isPublicDepositLinkActive(undefined, db), false);
+});

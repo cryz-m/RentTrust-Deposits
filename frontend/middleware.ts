@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { getRoleRedirect } from "@/server/auth/route-access";
 import { buildRateLimitKey, getClientIp, getRateLimitRule, rateLimiter } from "@/lib/rate-limit";
 
 const SESSION_COOKIE_NAME = "rt_session";
@@ -94,8 +95,8 @@ export async function middleware(request: NextRequest) {
     loginUrl.searchParams.set("next", `${pathname}${search}`);
     return NextResponse.redirect(loginUrl);
   }
-  if (pathname.startsWith("/admin") && session.role !== "ADMIN_MEDIATOR")
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+  const redirectTo = getRoleRedirect(pathname, session.role);
+  if (redirectTo) return NextResponse.redirect(new URL(redirectTo, request.url));
   return NextResponse.next();
 }
 

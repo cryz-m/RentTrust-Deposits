@@ -8,6 +8,12 @@ export interface SendNotificationInput {
   data?: Record<string, string | number | undefined>;
 }
 
+/** Maps a stored user language preference ("en", "en-US", ...) to a supported notification locale. */
+export function resolveNotificationLocale(preference?: string | null): NotificationLocale | undefined {
+  const base = preference?.trim().toLowerCase().split(/[-_]/)[0];
+  return base === "en" || base === "es" ? base : undefined;
+}
+
 export interface NotificationDeps {
   db?: { auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> } };
   fetch?: typeof fetch;

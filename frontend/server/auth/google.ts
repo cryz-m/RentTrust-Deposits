@@ -1,13 +1,14 @@
 import { randomBytes } from "node:crypto";
+import { sanitizeNextPath } from "../../lib/auth-redirect.ts";
 import { signHmacPayload, verifyHmacPayload } from "./session.ts";
 
+export { sanitizeNextPath };
 export const OAUTH_STATE_COOKIE_NAME = "rt_oauth_state";
 export type OAuthRole = "GUEST" | "HOST";
 export type OAuthStatePayload = { nonce: string; role: OAuthRole; next: string; exp: number };
 
 const isSet = (v: string | undefined): v is string => Boolean(v?.trim() && !v.trim().startsWith("replace-with-"));
 export const isGoogleOAuthConfigured = () => isSet(process.env.GOOGLE_CLIENT_ID) && isSet(process.env.GOOGLE_CLIENT_SECRET);
-export const sanitizeNextPath = (p?: string | null) => (!p || !p.startsWith("/") || p.startsWith("//") ? "/dashboard" : p);
 
 function getGoogleConfig(origin?: string) {
   const clientId = process.env.GOOGLE_CLIENT_ID?.trim();
