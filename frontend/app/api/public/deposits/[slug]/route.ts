@@ -27,8 +27,8 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
     where: { publicSlug: slug.trim() },
     include: {
       property: true,
-      escrowRecord: { select: { fundTxHash: true, releaseTxHash: true, fundedAt: true, resolvedAt: true } },
-      claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, status: true, claimedAmount: true, currency: true, reason: true, createdAt: true } },
+      escrowRecord: { select: { fundTxHash: true, releaseTxHash: true, fundedAt: true, resolvedAt: true, platformFeeBps: true } },
+      claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, status: true, claimedAmount: true, resolvedHostAmount: true, currency: true, reason: true, createdAt: true } },
       evidenceFiles: { select: { id: true, stage: true, originalFilename: true, notes: true, createdAt: true } },
     },
   });

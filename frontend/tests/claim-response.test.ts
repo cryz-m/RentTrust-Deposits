@@ -17,7 +17,7 @@ function createHarness() {
   const transitions: Array<{ toStatus: string; eventType?: string }> = [];
   const linkedEvidence: string[] = [];
   const payouts: Array<{ amountUsd: number; destinationPublicKey: string }> = [];
-  const notifications: Array<{ to: string; template: string }> = [];
+  const notifications: Array<{ to: string; template: string; data?: Record<string, string | number | undefined> }> = [];
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
@@ -29,7 +29,7 @@ function createHarness() {
       auditEvent: { create: async ({ data }) => data },
     },
     paymentRail: { initiatePayout: async (input) => { payouts.push({ amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey }); return { payoutId: "pay_1", depositRequestId: "dep_1", status: "COMPLETED", mode: "simulated", method: "SINPE", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref_1" }; } },
-    notify: (async (input: { to: string; template: string }) => { notifications.push({ to: input.to, template: input.template }); return { sent: true }; }) as unknown as ClaimResponseDeps["notify"],
+    notify: (async (input: { to: string; template: string; data?: Record<string, string | number | undefined> }) => { notifications.push({ to: input.to, template: input.template, data: input.data }); return { sent: true }; }) as unknown as ClaimResponseDeps["notify"],
     transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return { ...deposit, status: input.toStatus }; },
   };
   return { deps, tw, claim, escrow, deposit, transitions, linkedEvidence, payouts, notifications };
@@ -60,7 +60,20 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
   assert.equal(payouts[0].amountUsd, shown, "payout equals the net the guest UI displays");
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "CLAIM_ACCEPTED_SPLIT" });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" }]);
+  assert.deepEqual(
+    notifications.map(({ to, template }) => ({ to, template })),
+    [
+      { to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" },
+      { to: "guest@test.com", template: "CLAIM_ACCEPTED_RECEIPT" },
+    ],
+  );
+  for (const item of notifications) {
+    const receipt = String(item.data?.receipt ?? "");
+    assert.match(receipt, /Garantía en custodia \(exenta de IVA\)/);
+    assert.match(receipt, /Monto bruto retenido: \$65\.00 USD/);
+    assert.match(receipt, /factura electrónica/i);
+    assert.match(receipt, /Comisión de plataforma \(1%\)/);
+  }
 });
 
 test("DISPUTE requires a note, links evidence, opens the on-chain dispute and transitions to DISPUTE_OPEN", async () => {
@@ -73,7 +86,10 @@ test("DISPUTE requires a note, links evidence, opens the on-chain dispute and tr
   assert.equal(tw.state.disputed, true);
   assert.deepEqual(transitions[0], { toStatus: "DISPUTE_OPEN", eventType: "CLAIM_DISPUTED_BY_GUEST" });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_DISPUTED_BY_GUEST" }]);
+  assert.deepEqual(
+    notifications.map(({ to, template }) => ({ to, template })),
+    [{ to: "host@test.com", template: "CLAIM_DISPUTED_BY_GUEST" }],
+  );
 });
 
 test("escalateExpiredClaims: unanswered claims past the deadline go to mediation, opened by the host", async () => {

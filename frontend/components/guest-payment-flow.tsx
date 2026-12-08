@@ -24,11 +24,12 @@ export interface GuestPaymentFlowProps {
   guestName?: string | null;
   fundTxHash?: string | null;
   releaseTxHash?: string | null;
+  retainedAmount?: number;
   platformFeePercent?: number;
   onFunded?: (updated: FundedDepositUpdate) => void;
 }
 
-const PROTECTED_STATUSES = new Set(["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"]);
+const PROTECTED_STATUSES = new Set(["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED", "RESOLVED_SPLIT"]);
 const STELLAR_TX_URL = "https://stellar.expert/explorer/testnet/tx/";
 const PAYMENT_OPTIONS: ReadonlyArray<{ id: PaymentMethod; title: string; subtitle: string }> = [
   { id: "SINPE", title: "SINPE Móvil", subtitle: "Transferencia inmediata con descuento (sin cargo de entrada)" },
@@ -74,6 +75,7 @@ export function GuestPaymentFlow({
   guestName,
   fundTxHash,
   releaseTxHash,
+  retainedAmount = 0,
   platformFeePercent = DEFAULT_PLATFORM_FEE_PERCENT,
   onFunded,
 }: GuestPaymentFlowProps) {
@@ -90,9 +92,12 @@ export function GuestPaymentFlow({
   }, [isProtected]);
 
   const formattedAmount = formatPublicAmount(amount, currency);
+  const isReleased = status === "RELEASED";
+  const isResolvedSplit = status === "RESOLVED_SPLIT";
+  const effectiveRetained = isResolvedSplit ? retainedAmount : 0;
   const settlement = computePolicySettlement({
     depositGross: amount,
-    retainedGross: 0,
+    retainedGross: effectiveRetained,
     platformFeePercent,
     method,
   });
@@ -100,12 +105,11 @@ export function GuestPaymentFlow({
   const formattedGuestFee = formatPublicAmount(settlement.guestEscrowFeeShare, currency);
   const fiscal = buildFiscalReceiptBreakdown({
     depositAmount: amount,
-    retainedAmount: 0,
+    retainedAmount: effectiveRetained,
     currency,
     platformFeePercent,
     method,
   });
-  const isReleased = status === "RELEASED";
 
   async function handlePayAndProtect() {
     setError(null);
@@ -133,12 +137,14 @@ export function GuestPaymentFlow({
   }
 
   function handleDownloadReceipt() {
+    const receiptStatus = isReleased ? "Depósito Devuelto" : isResolvedSplit ? "Depósito Liquidado" : "Depósito Protegido";
     const lines = [
       "COMPROBANTE DE DEPÓSITO DE GARANTÍA",
-      `Estado: ${isReleased ? "Depósito Devuelto" : "Depósito Protegido"}`,
+      `Estado: ${receiptStatus}`,
       `Propiedad: ${propertyName}`,
       `Huésped: ${guestName?.trim() || "Huésped verificado"}`,
       `Monto bruto del depósito: ${formattedAmount}`,
+      ...(isResolvedSplit ? [`Monto retenido: ${formatPublicAmount(fiscal.retainedAmount, currency)}`] : []),
       `Tu parte de comisiones (50%): ${formattedGuestFee}`,
       `Monto neto a devolver: ${formattedNetAmount}`,
       `Devolución automática: ${fmtRelease(reviewDeadlineAt)}`,
@@ -189,19 +195,21 @@ export function GuestPaymentFlow({
           </div>
           <div>
             <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
-              {isReleased ? "Reembolso completado" : "Resguardo activo"}
+              {isReleased ? "Reembolso completado" : isResolvedSplit ? "Liquidación completada" : "Resguardo activo"}
             </span>
             <h2
               ref={successHeadingRef}
               tabIndex={-1}
               className="mt-1 text-lg font-bold text-slate-900"
             >
-              {isReleased ? "Depósito Devuelto" : "Depósito Protegido"}
+              {isReleased ? "Depósito Devuelto" : isResolvedSplit ? "Depósito Liquidado" : "Depósito Protegido"}
             </h2>
             <p className="text-sm text-slate-600">
               {isReleased
                 ? `Tu depósito para ${propertyName} fue liberado. Neto recibido tras comisiones (50/50): ${formattedNetAmount}.`
-                : `Tu garantía para ${propertyName} está resguardada de forma segura.`}
+                : isResolvedSplit
+                  ? `Tu depósito para ${propertyName} fue liquidado (neto devuelto ${formattedNetAmount}${fiscal.retainedAmount > 0 ? `, ${formatPublicAmount(fiscal.retainedAmount, currency)} retenidos` : ""}).`
+                  : `Tu garantía para ${propertyName} está resguardada de forma segura.`}
             </p>
           </div>
         </div>
