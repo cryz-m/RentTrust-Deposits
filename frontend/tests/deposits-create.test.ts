@@ -6,7 +6,7 @@ import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
 
 const FIXED_NOW = new Date("2026-06-01T00:00:00.000Z");
 
-function createHarness(hostId = "host_1", isActive = true, onboarding = completeOnboarding()) {
+function createHarness(hostId = "host_1", isActive = true, onboarding = completeOnboarding(), currency = "USDC") {
   const deposits: Record<string, unknown>[] = [];
   const audits: Record<string, unknown>[] = [];
   const deps: DepositCreateDeps = { now: () => FIXED_NOW, db: {
@@ -14,7 +14,7 @@ function createHarness(hostId = "host_1", isActive = true, onboarding = complete
       findUnique: async ({ where }) =>
         where.id === "prop_1"
           ? {
-              id: "prop_1", hostId, name: "Casa Pacífico", currency: "USDC", reviewWindowHours: 48, isActive,
+              id: "prop_1", hostId, name: "Casa Pacífico", currency, reviewWindowHours: 48, isActive,
               ...onboarding,
             }
           : null,
@@ -107,4 +107,26 @@ test("classifyStayLength handles short, review, boundary and blocked stays", () 
   assert.equal(classifyStayLength(start, addDays(30)).classification, "LONG_STAY_REVIEW");
   assert.equal(classifyStayLength(start, addDays(365)).classification, "LONG_STAY_REVIEW");
   assert.equal(classifyStayLength(start, addDays(366)).classification, "BLOCKED");
+});
+
+test("createDepositLink rejects properties in CRC (and any non-USDC currency) with 422 while FX quoting is inactive", async () => {
+  for (const unsupportedCurrency of ["CRC", "USD"]) {
+    const { deposits, audits, deps } = createHarness("host_1", true, completeOnboarding(), unsupportedCurrency);
+    const base = {
+      propertyId: "prop_1",
+      guestEmail: "guest@example.com",
+      amount: 1000,
+      checkInAt: "2026-06-01T15:00:00Z",
+      checkoutAt: "2026-06-05T11:00:00Z",
+    };
+    await assert.rejects(
+      () => createDepositLink("host_1", base, deps),
+      (error: unknown) =>
+        error instanceof DepositCreateError &&
+        error.status === 422 &&
+        /USDC/i.test(error.message),
+    );
+    assert.equal(deposits.length, 0);
+    assert.equal(audits.length, 0);
+  }
 });
