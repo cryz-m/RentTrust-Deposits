@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isProductionOrMainnet } from "../compliance/screening.ts";
 
 export const PAYMENT_METHODS = ["SINPE", "CARD"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
@@ -148,9 +149,46 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
   }
 }
 
+export const PAYMENT_RAIL_NOT_CONFIGURED = "PAYMENT_RAIL_NOT_CONFIGURED";
+export const TESTNET_MOCK_RAIL = "testnet-mock";
+
+export class PaymentRailConfigurationError extends Error {
+  readonly code = PAYMENT_RAIL_NOT_CONFIGURED;
+  readonly status = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentRailConfigurationError";
+  }
+}
+
+export type PaymentRailMode = typeof TESTNET_MOCK_RAIL | "not-configured";
+
+/**
+ * Which rail this environment may use, without building it.
+ * - Production (`APP_ENV`/`NODE_ENV` production or mainnet): no live rail is
+ *   implemented yet, so every value is refused.
+ * - A deployed non-production build (`NODE_ENV=production`, e.g. staging on
+ *   Testnet) must opt in with `PAYMENT_RAIL_PROVIDER=testnet-mock`.
+ * - Local development and tests default to the mock.
+ */
+export function resolvePaymentRailMode(env: Record<string, string | undefined> = process.env): PaymentRailMode {
+  const configured = env.PAYMENT_RAIL_PROVIDER?.trim().toLowerCase() || null;
+  if (isProductionOrMainnet(env)) return "not-configured";
+  if (configured === TESTNET_MOCK_RAIL) return TESTNET_MOCK_RAIL;
+  if (configured) return "not-configured";
+  return env.NODE_ENV === "production" ? "not-configured" : TESTNET_MOCK_RAIL;
+}
+
 let cachedProvider: PaymentRailProvider | null = null;
 
-export function getPaymentRailProvider(): PaymentRailProvider {
+export function getPaymentRailProvider(env: Record<string, string | undefined> = process.env): PaymentRailProvider {
+  if (resolvePaymentRailMode(env) !== TESTNET_MOCK_RAIL) {
+    throw new PaymentRailConfigurationError(
+      isProductionOrMainnet(env)
+        ? "No live payment rail is configured; simulated payouts are not allowed in production."
+        : `Payment rail is not configured; set PAYMENT_RAIL_PROVIDER=${TESTNET_MOCK_RAIL} to use the Testnet mock outside production.`,
+    );
+  }
   if (!cachedProvider) cachedProvider = new TestnetMockRailProvider();
   return cachedProvider;
 }

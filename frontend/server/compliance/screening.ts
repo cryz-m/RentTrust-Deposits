@@ -47,13 +47,58 @@ export interface ScreenDepositForReleaseDeps {
 }
 
 const PRODUCTION_ENV_NAMES = new Set(["production", "prod", "mainnet"]);
+const NON_PRODUCTION_ENV_NAMES = new Set([
+  "development",
+  "dev",
+  "local",
+  "test",
+  "staging",
+  "preview",
+]);
 
+const normalizeEnvName = (value: string | undefined): string => (value ?? "").trim().toLowerCase();
+
+/**
+ * The effective environment name. `APP_ENV` only wins when it is a recognized
+ * name; an empty, whitespace-only or misspelled value falls back to
+ * `NODE_ENV`. Production aliases (`prod`, `mainnet`) collapse to
+ * `"production"` so this string and `isProductionEnvironment` cannot disagree.
+ */
+export function getNormalizedEnvironmentName(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const appEnvironment = normalizeEnvName(env.APP_ENV);
+  const recognized =
+    PRODUCTION_ENV_NAMES.has(appEnvironment) || NON_PRODUCTION_ENV_NAMES.has(appEnvironment);
+  const resolved = recognized ? appEnvironment : normalizeEnvName(env.NODE_ENV) || "development";
+  return PRODUCTION_ENV_NAMES.has(resolved) ? "production" : resolved;
+}
+
+/**
+ * Whether this process runs as production. `APP_ENV` is an operator override,
+ * but only for values it recognizes: an empty, whitespace-only or misspelled
+ * `APP_ENV` (`prodution`) must not turn production mode off, so it falls back
+ * to `NODE_ENV`, which every deployed build sets to `production`.
+ */
 export function isProductionEnvironment(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  // An empty or whitespace APP_ENV must not shadow NODE_ENV=production.
-  const environment = (env.APP_ENV?.trim() || env.NODE_ENV?.trim() || "").toLowerCase();
-  return PRODUCTION_ENV_NAMES.has(environment);
+  return PRODUCTION_ENV_NAMES.has(getNormalizedEnvironmentName(env));
+}
+
+/**
+ * Whether real funds can move: production, or any build pointed at Stellar
+ * MAINNET. A MAINNET build labelled `APP_ENV=staging` must still get the
+ * production guards, so guards and rail checks use this instead of
+ * `isProductionEnvironment` alone.
+ */
+export function isProductionOrMainnet(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    isProductionEnvironment(env) ||
+    env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toUpperCase() === "MAINNET"
+  );
 }
 
 /**
@@ -112,7 +157,7 @@ export async function screenDepositForRelease(
   }
 
   const env = deps?.env ?? process.env;
-  const production = isProductionEnvironment(env);
+  const production = isProductionOrMainnet(env);
   const hasInjectedProvider = deps !== undefined && "provider" in deps;
 
   if (hasInjectedProvider && !deps?.provider) {
