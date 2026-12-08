@@ -1,7 +1,7 @@
 /**
  * Escrow reconciliation: compares the database with the chain and reports
  * every disagreement. It never moves funds or rewrites statuses; an operator
- * resolves each finding (see docs/escrow-roles.md).
+ * resolves each finding (see docs/architecture/escrow-roles.md).
  *
  * Findings:
  * - STUCK_OPERATION: an escrow operation claim older than the stale window.
@@ -79,7 +79,7 @@ interface ReconciliationDepositRow {
 interface PageArgs {
   where: Record<string, unknown>;
   include: { escrowRecord: true };
-  orderBy: Array<{ updatedAt: "desc" } | { id: "desc" }>;
+  orderBy: Array<{ createdAt: "desc" } | { id: "desc" }>;
   take: number;
   cursor?: { id: string };
   skip?: number;
@@ -205,10 +205,16 @@ function summarizeStuckOperation(
   operation: string | null | undefined,
   stepStatuses: Record<string, HorizonTransactionStatus | "LOOKUP_FAILED">,
 ): string {
-  const landed = Object.entries(stepStatuses)
-    .filter(([, status]) => status === "SUCCESS")
+  const entries = Object.entries(stepStatuses);
+  const landed = entries.filter(([, status]) => status === "SUCCESS").map(([step]) => step);
+  const failedLookups = entries
+    .filter(([, status]) => status === "LOOKUP_FAILED")
     .map(([step]) => step);
-  if (landed.length === 0) return "Next attempt will take over the claim.";
+  if (landed.length === 0) {
+    return failedLookups.length > 0
+      ? `Horizon lookup failed for (${failedLookups.join(", ")}); outcome unknown.`
+      : "Next attempt will take over the claim.";
+  }
   if (operation === "fundEscrow" && landed.every((step) => step === "fundEscrow")) {
     return "Funding transaction landed; retry or reconcile to finish the DB side.";
   }
@@ -216,6 +222,9 @@ function summarizeStuckOperation(
   const nonResumable = landed.filter((step) => !resumable?.has(step));
   if (nonResumable.length > 0) {
     return `Non-resumable step(s) landed (${nonResumable.join(", ")}); manual reconciliation required.`;
+  }
+  if (failedLookups.length > 0) {
+    return `First step(s) landed (${landed.join(", ")}), but lookup failed for (${failedLookups.join(", ")}); check Horizon before retrying.`;
   }
   return `First step(s) landed (${landed.join(", ")}); next attempt will resume.`;
 }
@@ -269,7 +278,7 @@ export async function reconcileEscrows(
     db.depositRequest.findMany({
       where,
       include: { escrowRecord: true },
-      orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take,
       ...(phase.after ? { cursor: { id: phase.after }, skip: 1 } : {}),
     });
@@ -385,8 +394,9 @@ export async function reconcileEscrows(
             return { finding: null, checked: true, simulated: true };
           }
           const balance = state.balance;
+          const fundedAmount = toNumber(escrow.fundedAmount);
           const expected =
-            toNumber(escrow.fundedAmount) ??
+            (fundedAmount !== null && fundedAmount > 0 ? fundedAmount : null) ??
             toNumber(escrow.expectedAmount) ??
             toNumber(deposit.amount);
           const base = {

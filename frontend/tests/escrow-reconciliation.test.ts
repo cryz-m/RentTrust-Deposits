@@ -255,3 +255,52 @@ test("stuck operation inspection checks every recorded step hash and distinguish
   assert.equal(report.findings[1].txStatus, "SUCCESS");
   assert.match(String(report.findings[1].detail), /manual reconciliation required/i);
 });
+
+test("reconciliation falls back to expectedAmount when Postgres fundedAmount defaults to 0 and reports lookup failures", async () => {
+  const now = new Date("2026-12-07T12:00:00.000Z");
+  const old = new Date(now.getTime() - 60 * 60_000);
+  const hApprove = "11".repeat(32);
+  const hRelease = "22".repeat(32);
+
+  const stuckRows = [
+    {
+      id: "dep_lookup_fail",
+      status: "FUNDED" as const,
+      amount: "250",
+      escrowOperation: "release",
+      escrowOperationStartedAt: old,
+      escrowOperationTxHash: hRelease,
+      escrowOperationSteps: JSON.stringify({
+        approveMilestone: hApprove,
+        releaseFunds: hRelease,
+      }),
+      escrowRecord: { contractId: "C_STUCK", fundedAmount: 0, expectedAmount: 250 },
+    },
+  ];
+  const escrowRows = [
+    row("pending_zero", "PENDING_FUND", 0),
+    row("open_zero", "FUNDED", 0),
+  ];
+
+  const report = await reconcileEscrows({
+    now: () => now,
+    db: createStore(stuckRows as unknown as Row[], escrowRows).db,
+    txStatus: async (hash) => {
+      if (hash === hRelease) throw new Error("horizon 503");
+      return "SUCCESS";
+    },
+    trustlessWork: {
+      getEscrow: async ({ contractId }) =>
+        chain(contractId, contractId === "C_pending_zero" ? 250 : 100),
+    },
+  });
+
+  assert.equal(report.ok, false);
+  assert.equal(report.findings.length, 3);
+  assert.equal(report.findings[0].type, "STUCK_OPERATION");
+  assert.match(String(report.findings[0].detail), /lookup failed/i);
+  assert.equal(report.findings[1].type, "FUNDED_ON_CHAIN_DB_PENDING");
+  assert.equal(report.findings[1].expected, 250);
+  assert.equal(report.findings[2].type, "BALANCE_SHORTFALL");
+  assert.equal(report.findings[2].expected, 250);
+});
