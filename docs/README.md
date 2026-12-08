@@ -9,6 +9,7 @@ Organized by topic. New to the project or want every architecture and legal deci
 | [architecture/decisions/](architecture/decisions/) | Architecture decision records (ADRs). |
 | [payments/](payments/) | Funding rails (card, SINPE, USDC) and fee policies. |
 | [legal/](legal/) | Costa Rica compliance checklist and PSAV / Ley 10961 analysis. Needs counsel sign-off. |
+| [accessibility/](accessibility/) | WCAG 2.2 AA static audit of public and guest flows (Spanish). |
 | [operations/](operations/) | Runbooks, such as the live Testnet E2E run. |
 | [research/](research/) | Background research. |
 

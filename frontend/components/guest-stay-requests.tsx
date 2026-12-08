@@ -23,8 +23,8 @@ export function GuestStayRequests() {
     return () => { active = false; };
   }, []);
 
-  if (error) return <p className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">No pudimos cargar tus solicitudes. Recarga la página.</p>;
-  if (!requests) return <p className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Cargando solicitudes...</p>;
+  if (error) return <p role="alert" className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm text-rose-700">No pudimos cargar tus solicitudes. Recarga la página.</p>;
+  if (!requests) return <p role="status" className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">Cargando solicitudes...</p>;
   if (requests.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-10 text-center">

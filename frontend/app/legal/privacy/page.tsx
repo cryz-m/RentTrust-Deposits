@@ -284,6 +284,12 @@ export default function PrivacyPage() {
             >
               Términos
             </Link>
+            <Link
+              href="/legal/accessibility"
+              className="font-semibold text-emerald-700 underline hover:text-emerald-800"
+            >
+              Accesibilidad
+            </Link>
           </span>
         </footer>
       </article>
