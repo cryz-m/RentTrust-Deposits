@@ -252,11 +252,25 @@ test("legal hold rejects replacing a customer's identity through saveCustomerIde
     /under legal hold and identity data cannot be changed/,
   );
 
+  // Re-submitting the exact same identity under legal hold must NOT re-encrypt
+  // or mutate identity columns, so the Postgres legal-hold trigger passes.
+  const later = new Date(NOW.getTime() + 5 * 86_400_000);
+  const resubmitted = await saveCustomerIdentity({
+    db: triggeredStore,
+    userId: "guest_1",
+    email: "guest@example.com",
+    documentType: "NATIONAL_ID",
+    documentId: DOCUMENT,
+    now: later,
+  });
+  assert.equal(resubmitted.customer.id, customerId);
+
   const stored = store.customers.get(customerId);
   assert.equal(stored?.documentType, original.documentType);
   assert.equal(stored?.documentIdCiphertext, original.documentIdCiphertext);
   assert.equal(stored?.documentIdHash, original.documentIdHash);
   assert.equal(stored?.documentIdLast4, original.documentIdLast4);
+  assert.ok(stored?.retentionUntil && original.retentionUntil && stored.retentionUntil > original.retentionUntil);
 });
 
 test("retention erases only due, non-held records and leaves future records untouched", async () => {

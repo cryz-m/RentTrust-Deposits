@@ -174,7 +174,7 @@ export async function verifyStoredEvidence(
     const res = await (deps.fetchFn ?? fetch)(readUrl, { signal: controller.signal });
     if (res.status === 404) return { ok: false, reason: "OBJECT_NOT_FOUND" };
     // 401/403/5xx and misconfiguration leave the object's integrity unknown;
-    // the caller records a failed verification instead of a retryable 404.
+    // return STORAGE_ERROR so the caller returns 503 and leaves the upload retryable.
     if (!res.ok) return { ok: false, reason: "STORAGE_ERROR" };
     const bytes = Buffer.from(await res.arrayBuffer());
     const actualSha256 = createHash("sha256").update(bytes).digest("hex");
@@ -220,10 +220,10 @@ export interface EvidenceConfirmStore {
   evidenceFile: {
     findUnique(args: { where: { id: string } }): Promise<EvidenceConfirmRow | null>;
     updateMany(args: {
-      where: { id: string; verifiedAt: null };
-      data: { verifiedAt: Date };
+      where: { id: string; verifiedAt: null; verificationFailedAt?: null };
+      data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
     }): Promise<{ count: number }>;
-    update(args: {
+    update?(args: {
       where: { id: string };
       data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
     }): Promise<unknown>;
@@ -281,19 +281,23 @@ export async function confirmEvidenceUpload(
     }
     const reason = result.reason;
     const markFailed = async (tx: EvidenceConfirmStore) => {
-      await tx.evidenceFile.update({
-        where: { id: evidence.id },
+      // Conditional update: concurrent failure confirms must not violate the
+      // DB immutability trigger or emit duplicate audit events.
+      const updated = await tx.evidenceFile.updateMany({
+        where: { id: evidence.id, verifiedAt: null, verificationFailedAt: null },
         data: { verificationFailedAt: now, verificationFailureReason: reason },
       });
-      await tx.auditEvent.create({
-        data: {
-          depositRequestId: evidence.depositRequestId,
-          actorId: input.actorId,
-          actorRole: input.actorRole,
-          eventType: "EVIDENCE_VERIFICATION_FAILED",
-          metadata: { evidenceId: evidence.id, stage: evidence.stage, reason, declaredSha256: evidence.sha256Hash, actualSha256: result.actualSha256 ?? null },
-        },
-      });
+      if (updated.count === 1) {
+        await tx.auditEvent.create({
+          data: {
+            depositRequestId: evidence.depositRequestId,
+            actorId: input.actorId,
+            actorRole: input.actorRole,
+            eventType: "EVIDENCE_VERIFICATION_FAILED",
+            metadata: { evidenceId: evidence.id, stage: evidence.stage, reason, declaredSha256: evidence.sha256Hash, actualSha256: result.actualSha256 ?? null },
+          },
+        });
+      }
     };
     await (db.$transaction ? db.$transaction(markFailed) : markFailed(db));
     return { status: 422, error: "Stored evidence does not match the declared file.", reason };
@@ -303,7 +307,7 @@ export async function confirmEvidenceUpload(
     // Conditional update: concurrent confirms (and the DB immutability trigger)
     // must not write verifiedAt twice or emit a duplicate audit event.
     const updated = await tx.evidenceFile.updateMany({
-      where: { id: evidence.id, verifiedAt: null },
+      where: { id: evidence.id, verifiedAt: null, verificationFailedAt: null },
       data: { verifiedAt: now },
     });
     if (updated.count === 0) {

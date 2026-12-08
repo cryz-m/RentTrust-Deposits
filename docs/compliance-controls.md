@@ -79,8 +79,8 @@ migration `20261207120000_audit_chain_legal_hold`).
   re-downloads and re-hashes the object. A mismatch sets
   `verificationFailedAt` / `verificationFailureReason` and records
   `EVIDENCE_VERIFICATION_FAILED` instead of deleting the row; a match records
-  `EVIDENCE_VERIFIED`. A missing object (404) stays retryable; auth, server or
-  timeout failures are recorded as `STORAGE_ERROR`. A trigger keeps the hashed
+  `EVIDENCE_VERIFIED`. A missing object (404) stays retryable (422); auth, server or
+  timeout failures return 503 (`STORAGE_ERROR`) and leave the upload retryable. A trigger keeps the hashed
   fields (`storageKey`, `sha256Hash`, `sizeBytes`, `mimeType`, owner, stage)
   immutable and each verification outcome write-once. Failed uploads do not
   count toward the arrival-evidence quota.

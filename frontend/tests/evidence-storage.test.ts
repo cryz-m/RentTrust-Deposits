@@ -166,10 +166,17 @@ function createConfirmStore(seed: Partial<EvidenceConfirmRow> = {}) {
         rows.set(where.id, updated);
         return updated;
       },
-      // Mirrors Prisma's conditional updateMany: 0 rows when already verified.
-      updateMany: async ({ where, data }: { where: { id: string; verifiedAt: null }; data: { verifiedAt: Date } }) => {
+      // Mirrors Prisma's conditional updateMany: 0 rows when already verified or failed.
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; verifiedAt: null; verificationFailedAt?: null };
+        data: { verifiedAt: Date } | { verificationFailedAt: Date; verificationFailureReason: string };
+      }) => {
         const existing = rows.get(where.id);
         if (!existing || existing.verifiedAt !== null) return { count: 0 };
+        if ("verificationFailedAt" in where && existing.verificationFailedAt !== null) return { count: 0 };
         rows.set(where.id, { ...existing, ...data });
         return { count: 1 };
       },
@@ -305,4 +312,25 @@ test("confirmEvidenceUpload is idempotent for concurrent confirmations", async (
   assert.equal(store.rows.get("ev_1")?.verifiedAt?.toISOString(), NOW.toISOString());
   assert.equal(store.audits.length, 1);
   assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFIED");
+});
+
+test("confirmEvidenceUpload handles concurrent verification failures without duplicate audits", async () => {
+  const store = createConfirmStore();
+  const verify = async () => ({ ok: false as const, reason: "HASH_MISMATCH" as const, actualSha256: "b".repeat(64), actualSize: 5 });
+  const [first, second] = await Promise.all([
+    confirmEvidenceUpload(
+      { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+      { db: store.db, verify, now: () => NOW },
+    ),
+    confirmEvidenceUpload(
+      { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+      { db: store.db, verify, now: () => NOW },
+    ),
+  ]);
+
+  assert.equal(first.status, 422);
+  assert.equal(second.status, 422);
+  assert.equal(store.rows.get("ev_1")?.verificationFailedAt?.toISOString(), NOW.toISOString());
+  assert.equal(store.audits.length, 1);
+  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFICATION_FAILED");
 });
