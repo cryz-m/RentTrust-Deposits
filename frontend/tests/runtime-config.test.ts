@@ -207,6 +207,24 @@ test("payment rail: production refuses every provider with PAYMENT_RAIL_NOT_CONF
   assert.equal(mapped.status, 503);
 });
 
+test("a MAINNET build never skips the production guards because APP_ENV says staging", async () => {
+  const env = productionEnv({ APP_ENV: "staging", PAYMENT_RAIL_PROVIDER: "testnet-mock" });
+  assert.throws(() => assertProductionConfig(env), ProductionConfigError);
+  await assert.rejects(() => assertProductionReadiness(env, fetch), ProductionConfigError);
+  assert.equal(resolvePaymentRailMode(env), "not-configured");
+  assert.throws(() => getPaymentRailProvider(env), PaymentRailConfigurationError);
+  // TESTNET staging keeps the documented opt-in mock.
+  assert.equal(
+    resolvePaymentRailMode({
+      NODE_ENV: "production",
+      APP_ENV: "staging",
+      NEXT_PUBLIC_STELLAR_NETWORK: "TESTNET",
+      PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    }),
+    "testnet-mock",
+  );
+});
+
 test("payment rail: the mock needs an explicit flag on deployed non-production builds", () => {
   assert.throws(
     () => getPaymentRailProvider({ NODE_ENV: "production", APP_ENV: "staging" }),

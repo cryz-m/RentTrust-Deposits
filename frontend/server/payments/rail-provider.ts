@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isProductionEnvironment } from "../compliance/screening.ts";
+import { isProductionOrMainnet } from "../compliance/screening.ts";
 
 export const PAYMENT_METHODS = ["SINPE", "CARD"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
@@ -173,7 +173,7 @@ export type PaymentRailMode = typeof TESTNET_MOCK_RAIL | "not-configured";
  */
 export function resolvePaymentRailMode(env: Record<string, string | undefined> = process.env): PaymentRailMode {
   const configured = env.PAYMENT_RAIL_PROVIDER?.trim().toLowerCase() || null;
-  if (isProductionEnvironment(env)) return "not-configured";
+  if (isProductionOrMainnet(env)) return "not-configured";
   if (configured === TESTNET_MOCK_RAIL) return TESTNET_MOCK_RAIL;
   if (configured) return "not-configured";
   return env.NODE_ENV === "production" ? "not-configured" : TESTNET_MOCK_RAIL;
@@ -184,7 +184,7 @@ let cachedProvider: PaymentRailProvider | null = null;
 export function getPaymentRailProvider(env: Record<string, string | undefined> = process.env): PaymentRailProvider {
   if (resolvePaymentRailMode(env) !== TESTNET_MOCK_RAIL) {
     throw new PaymentRailConfigurationError(
-      isProductionEnvironment(env)
+      isProductionOrMainnet(env)
         ? "No live payment rail is configured; simulated payouts are not allowed in production."
         : `Payment rail is not configured; set PAYMENT_RAIL_PROVIDER=${TESTNET_MOCK_RAIL} to use the Testnet mock outside production.`,
     );

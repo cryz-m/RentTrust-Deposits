@@ -13,7 +13,11 @@
  * - checks on Horizon that the platform fee address holds a USDC trustline.
  */
 import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
-import { getNormalizedEnvironmentName, isProductionEnvironment } from "../compliance/screening.ts";
+import {
+  getNormalizedEnvironmentName,
+  isProductionEnvironment,
+  isProductionOrMainnet,
+} from "../compliance/screening.ts";
 import { isResendConfigured } from "../notifications/service.ts";
 import { resolvePaymentRailMode, type PaymentRailMode } from "../payments/rail-provider.ts";
 
@@ -245,7 +249,7 @@ export class ProductionConfigError extends Error {
 
 /** Throws in production when any problem is found; no-op elsewhere. */
 export function assertProductionConfig(env: Env = process.env): void {
-  if (!isProductionEnvironment(env)) return;
+  if (!isProductionOrMainnet(env)) return;
   const problems = findProductionConfigProblems(env);
   if (problems.length > 0) throw new ProductionConfigError(problems);
 }
@@ -308,7 +312,7 @@ export async function assertProductionReadiness(
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,
 ): Promise<TrustlineCheck | null> {
-  if (!isProductionEnvironment(env)) return null;
+  if (!isProductionOrMainnet(env)) return null;
   const problems = findProductionConfigProblems(env);
   // Only ask Horizon when the address is configured; a missing or malformed
   // address is already reported by findProductionConfigProblems.

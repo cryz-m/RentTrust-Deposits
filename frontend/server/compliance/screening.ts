@@ -87,6 +87,21 @@ export function isProductionEnvironment(
 }
 
 /**
+ * Whether real funds can move: production, or any build pointed at Stellar
+ * MAINNET. A MAINNET build labelled `APP_ENV=staging` must still get the
+ * production guards, so guards and rail checks use this instead of
+ * `isProductionEnvironment` alone.
+ */
+export function isProductionOrMainnet(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    isProductionEnvironment(env) ||
+    env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toUpperCase() === "MAINNET"
+  );
+}
+
+/**
  * Manual provider for environments where an operator reviews every release.
  * It deliberately returns PENDING so auto-release stays blocked until a real
  * provider or a manual clearance workflow is wired in.
