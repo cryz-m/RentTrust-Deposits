@@ -50,12 +50,47 @@ const fmtRelease = (iso: string | null | undefined) =>
       })
     : "Se calculará al finalizar tu estadía";
 
-async function postJson<T>(url: string, body?: unknown): Promise<T> {
+type PaymentIntentSummary = {
+  id: string;
+  status: string;
+  expiresAt?: string | null;
+  instructions?: string | null;
+  checkoutUrl?: string | null;
+  failureReason?: string | null;
+};
+
+type CreateIntentApiResponse = {
+  paymentIntent: { id: string; status: string; expiresAt?: string | null; failureReason?: string | null };
+  checkoutUrl?: string | null;
+  nextStep?: { instructions?: string; checkoutUrl?: string | null; expiresAt?: string };
+};
+
+type ConfirmIntentApiResponse = {
+  paymentIntent: { id: string; status: string; expiresAt?: string | null; failureReason?: string | null };
+  confirmed?: boolean;
+};
+
+const INTENT_STATUS_LABELS: Record<string, string> = {
+  CREATED: "Iniciando pago",
+  PENDING: "Pendiente de confirmación",
+  PROCESSING: "Procesando pago",
+  CONFIRMED: "Pago confirmado",
+  FAILED: "Pago fallido",
+  EXPIRED: "Intento expirado",
+  REFUNDED: "Reembolsado",
+};
+
+async function postJson<T>(
+  url: string,
+  body?: unknown,
+  extraHeaders?: Record<string, string>,
+): Promise<T> {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (body !== undefined) headers["Content-Type"] = "application/json";
   const res = await fetch(url, {
     method: "POST",
-    ...(body !== undefined
-      ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
-      : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -80,7 +115,9 @@ export function GuestPaymentFlow({
 }: GuestPaymentFlowProps) {
   const [method, setMethod] = useState<PaymentMethod>("SINPE");
   const [progressLabel, setProgressLabel] = useState<string | null>(null);
+  const [intentSummary, setIntentSummary] = useState<PaymentIntentSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const idempotencyKeysRef = useRef<Partial<Record<PaymentMethod, string>>>({});
   const successHeadingRef = useRef<HTMLHeadingElement>(null);
   const wasProtected = useRef(PROTECTED_STATUSES.has(status));
   const isProtected = PROTECTED_STATUSES.has(status);
@@ -101,18 +138,74 @@ export function GuestPaymentFlow({
     ...(platformFeePercent !== undefined ? { platformFeePercent } : {}),
   });
 
+  function getOrCreateIdempotencyKey(selectedMethod: PaymentMethod): string {
+    const existing = idempotencyKeysRef.current[selectedMethod];
+    if (existing) return existing;
+    const generated =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? `pi_${id}_${selectedMethod}_${crypto.randomUUID()}`
+        : `pi_${id}_${selectedMethod}_${Date.now()}`;
+    idempotencyKeysRef.current[selectedMethod] = generated;
+    return generated;
+  }
+
   async function handlePayAndProtect() {
     setError(null);
-    setProgressLabel("Verificando pago...");
+    setProgressLabel("Preparando pago...");
     try {
-      await postJson("/api/payments/intent", { depositRequestId: id, method });
-      setProgressLabel("Protegiendo tu depósito...");
-      if (status === "DRAFT")
+      if (status === "DRAFT") {
         await postJson(`/api/deposits/${encodeURIComponent(id)}/deploy-escrow`);
+      }
+
+      const idempotencyKey = getOrCreateIdempotencyKey(method);
+      const created = await postJson<CreateIntentApiResponse>(
+        "/api/payments/intents",
+        { depositRequestId: id, method, idempotencyKey },
+        { "Idempotency-Key": idempotencyKey },
+      );
+
+      const initialSummary: PaymentIntentSummary = {
+        id: created.paymentIntent.id,
+        status: created.paymentIntent.status,
+        expiresAt: created.nextStep?.expiresAt ?? created.paymentIntent.expiresAt ?? null,
+        instructions: created.nextStep?.instructions ?? null,
+        checkoutUrl: created.checkoutUrl ?? created.nextStep?.checkoutUrl ?? null,
+        failureReason: created.paymentIntent.failureReason ?? null,
+      };
+      setIntentSummary(initialSummary);
+
+      setProgressLabel("Confirmando pago...");
+      let confirmedIntent = created.paymentIntent;
+      if (confirmedIntent.status !== "CONFIRMED") {
+        const confirmed = await postJson<ConfirmIntentApiResponse>(
+          `/api/payments/intents/${encodeURIComponent(created.paymentIntent.id)}/confirm`,
+          {},
+        );
+        confirmedIntent = confirmed.paymentIntent;
+        setIntentSummary((prev) => ({
+          ...(prev ?? initialSummary),
+          status: confirmedIntent.status,
+          failureReason: confirmedIntent.failureReason ?? null,
+        }));
+      }
+
+      if (confirmedIntent.status !== "CONFIRMED") {
+        if (confirmedIntent.status === "FAILED" || confirmedIntent.status === "EXPIRED") {
+          delete idempotencyKeysRef.current[method];
+        }
+        throw new Error(
+          confirmedIntent.failureReason ??
+            "El pago aún no ha sido confirmado. Sigue las instrucciones e intenta nuevamente.",
+        );
+      }
+
+      setProgressLabel("Protegiendo tu depósito...");
       const funded = await postJson<{
         deposit?: { status?: string; reviewDeadlineAt?: string | null };
         escrow?: { fundTxHash?: string | null; releaseTxHash?: string | null };
-      }>(`/api/deposits/${encodeURIComponent(id)}/fund`);
+      }>(`/api/deposits/${encodeURIComponent(id)}/fund`, {
+        paymentIntentId: confirmedIntent.id,
+      });
       setProgressLabel("¡Listo!");
       onFunded?.({
         status: funded.deposit?.status ?? "FUNDED",
@@ -265,6 +358,30 @@ export function GuestPaymentFlow({
         >
           {error}
         </p>
+      )}
+      {intentSummary && (
+        <div
+          aria-live="polite"
+          className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-slate-900">Estado del pago</span>
+            <span className="rounded-full bg-white px-2 py-0.5 font-medium text-slate-700 ring-1 ring-slate-200">
+              {INTENT_STATUS_LABELS[intentSummary.status] ?? intentSummary.status}
+            </span>
+          </div>
+          {intentSummary.instructions && <p>{intentSummary.instructions}</p>}
+          {intentSummary.checkoutUrl && (
+            <a
+              href={intentSummary.checkoutUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block font-semibold text-emerald-700 underline hover:text-emerald-800"
+            >
+              Continuar al portal de pago
+            </a>
+          )}
+        </div>
       )}
       <p role="status" className="sr-only">
         {progressLabel ?? ""}

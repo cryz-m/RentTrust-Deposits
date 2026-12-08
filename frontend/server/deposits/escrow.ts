@@ -1,4 +1,5 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { toLedgerMicroUnits } from "../../lib/fiat-domain.ts";
 import {
   evaluatePropertyOnboarding,
   formatOnboardingBlockers,
@@ -16,6 +17,7 @@ import type { TransitionDepositInput } from "./transitions.ts";
 
 export type EscrowActorRole = "GUEST" | "HOST" | "ADMIN_MEDIATOR";
 export type EscrowActionActor = { depositRequestId: string; actorId: string; actorRole: EscrowActorRole };
+export type FundDepositInput = EscrowActionActor & { paymentIntentId?: string };
 
 export class EscrowServiceError extends Error {
   readonly status: number;
@@ -55,7 +57,12 @@ export interface EscrowDeps extends EscrowTxDeps {
     auditEvent: {
       findFirst(args: { where: { depositRequestId: string; eventType: string } }): Promise<{ id: string } | null>;
     };
+    paymentIntent?: {
+      findUnique(args: { where: { id: string } }): Promise<{ id: string; depositRequestId: string; status: string; usdcAmount: unknown } | null>;
+      findFirst(args: { where: { depositRequestId: string; status: string }; orderBy?: Record<string, unknown> }): Promise<{ id: string; depositRequestId: string; status: string; usdcAmount: unknown } | null>;
+    };
   };
+  requireConfirmedPaymentIntent?: boolean;
   platformAddress?: () => string;
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
 }
@@ -144,7 +151,7 @@ export async function deployDepositEscrow({ depositRequestId, actorId, actorRole
   return { escrow, deposit: updatedDeposit };
 }
 
-export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }: EscrowActionActor, deps?: EscrowDeps) {
+export async function fundDepositEscrow({ depositRequestId, actorId, actorRole, paymentIntentId }: FundDepositInput, deps?: EscrowDeps) {
   const { db, deposit, tx, transitionStatus } = await resolveCtx(depositRequestId, actorId, actorRole, deps);
   // Funding spends the linked guest's own wallet. No host, mediator or unrelated guest may trigger it.
   if (actorRole !== "GUEST") throw new EscrowServiceError("Only the linked guest can fund the escrow.", 403);
@@ -156,14 +163,64 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   assertHostOnboardingReady(deposit);
   assertStayReviewAllowsFunding(deposit);
 
+  const paymentIntentGateActive =
+    deps?.requireConfirmedPaymentIntent ??
+    (deps?.db === undefined || Boolean(deps?.db?.paymentIntent) || Boolean(paymentIntentId));
+
+  let confirmedPaymentIntent: { id: string; depositRequestId: string; status: string; usdcAmount: unknown } | null = null;
+  if (paymentIntentGateActive) {
+    if (!db.paymentIntent) {
+      throw new EscrowServiceError("Confirmed payment intent is required before funding escrow.", 409);
+    }
+    const intent = paymentIntentId
+      ? await db.paymentIntent.findUnique({ where: { id: paymentIntentId } })
+      : await db.paymentIntent.findFirst({
+          where: { depositRequestId: deposit.id, status: "CONFIRMED" },
+          orderBy: { confirmedAt: "desc" },
+        });
+    if (!intent || intent.depositRequestId !== deposit.id) {
+      throw new EscrowServiceError("Confirmed payment intent not found for this deposit.", 409);
+    }
+    if (intent.status !== "CONFIRMED") {
+      throw new EscrowServiceError(
+        `Payment intent must be CONFIRMED before funding escrow (current: ${intent.status}).`,
+        409,
+      );
+    }
+    if (
+      toLedgerMicroUnits(String(intent.usdcAmount), "paymentIntent.usdcAmount") <
+      toLedgerMicroUnits(String(deposit.amount), "deposit.amount")
+    ) {
+      throw new EscrowServiceError("Confirmed payment intent USDC amount is less than deposit amount.", 409);
+    }
+    confirmedPaymentIntent = intent;
+  }
+
   const escrow = deposit.escrowRecord ?? (await deployDepositEscrow({ depositRequestId, actorId, actorRole }, deps)).escrow;
   const guestPublicKey = await tx.ensureWallet(deposit.guest.id, deposit.guest.email);
   const amount = Number(deposit.amount);
   const unsigned = await tx.trustlessWork.fundEscrow({ depositId: deposit.id, contractId: escrow.contractId, signer: guestPublicKey, amount });
   const { txHash: fundTxHash } = await executeEscrowTx({ depositId: deposit.id, operation: "fundEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.guest.id } }, tx);
-  const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { fundTxHash, fundedAmount: deposit.amount, fundedAt: new Date() } });
+  const updatedEscrow = await db.escrowRecord.update({
+    where: { id: escrow.id },
+    data: {
+      fundTxHash,
+      fundedAmount: deposit.amount,
+      fundedAt: new Date(),
+      ...(confirmedPaymentIntent ? { paymentIntentId: confirmedPaymentIntent.id } : {}),
+    },
+  });
   const updatedDeposit = await transitionStatus({
-    depositRequestId: deposit.id, toStatus: "FUNDED", actorId, actorRole, eventType: "ESCROW_FUNDED", metadata: { contractId: escrow.contractId, fundTxHash },
+    depositRequestId: deposit.id,
+    toStatus: "FUNDED",
+    actorId,
+    actorRole,
+    eventType: "ESCROW_FUNDED",
+    metadata: {
+      contractId: escrow.contractId,
+      fundTxHash,
+      ...(confirmedPaymentIntent ? { paymentIntentId: confirmedPaymentIntent.id } : {}),
+    },
   });
   for (const to of [deposit.guest.email, deposit.host.email]) {
     void sendTransactionalNotification({ to, template: "DEPOSIT_FUNDED", depositRequestId: deposit.id, data: { amount: String(deposit.amount), currency: deposit.currency, propertyName: deposit.property?.name, depositSlug: deposit.publicSlug } }).catch(() => {});

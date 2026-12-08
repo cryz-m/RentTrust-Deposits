@@ -17,7 +17,11 @@ export type FeeEstimate = {
   hostFeeAmount: number;
 };
 
-export type CreateDepositIntentInput = EstimateFeesInput & { depositRequestId: string; guestPublicKey?: string };
+export type CreateDepositIntentInput = EstimateFeesInput & {
+  depositRequestId: string;
+  guestPublicKey?: string;
+  idempotencyKey?: string;
+};
 export type DepositIntent = {
   intentId: string;
   depositRequestId: string;
@@ -26,7 +30,24 @@ export type DepositIntent = {
   guestPublicKey: string | null;
   feeEstimate: FeeEstimate;
   instructions: string;
+  checkoutUrl?: string | null;
   mode: "simulated";
+};
+
+export type PollPaymentIntentInput = {
+  paymentIntentId: string;
+  providerIntentId: string | null;
+  depositRequestId: string;
+  amountUsd: number;
+  method: string;
+};
+export type PollPaymentIntentResult = {
+  providerIntentId: string;
+  status: "PENDING" | "PROCESSING" | "CONFIRMED" | "FAILED" | "EXPIRED";
+  providerStatus: string;
+  usdcAmount?: number;
+  errorMessage?: string | null;
+  rawPayload: Record<string, unknown>;
 };
 
 export type ConfirmDepositInput = {
@@ -71,6 +92,7 @@ export interface PaymentRailProvider {
   createDepositIntent(input: CreateDepositIntentInput): Promise<DepositIntent>;
   confirmDeposit(input: ConfirmDepositInput): Promise<ConfirmDepositResult>;
   initiatePayout(input: InitiatePayoutInput): Promise<PayoutResult>;
+  pollStatus?(input: PollPaymentIntentInput): Promise<PollPaymentIntentResult>;
 }
 
 const roundCents = (value: number): number => Math.round(value * 100) / 100;
@@ -94,7 +116,10 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
 
   async createDepositIntent(input: CreateDepositIntentInput): Promise<DepositIntent> {
     const feeEstimate = this.estimateFees(input);
-    const intentId = `intent_${shortHash(`${input.depositRequestId}:${input.method}:${feeEstimate.grossAmount}:${feeEstimate.policy}`)}`;
+    const seed = input.idempotencyKey
+      ? `${input.depositRequestId}:${input.method}:${feeEstimate.grossAmount}:${feeEstimate.policy}:${input.idempotencyKey}`
+      : `${input.depositRequestId}:${input.method}:${feeEstimate.grossAmount}:${feeEstimate.policy}`;
+    const intentId = `intent_${shortHash(seed)}`;
     const instructions =
       input.method === "SINPE"
         ? `Simulated SINPE Movil transfer of $${feeEstimate.guestChargedAmount.toFixed(2)} USD equivalent using reference ${intentId}.`
@@ -108,7 +133,28 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
       guestPublicKey: input.guestPublicKey ?? null,
       feeEstimate,
       instructions,
+      checkoutUrl: null,
       mode: "simulated",
+    };
+  }
+
+  async pollStatus(input: PollPaymentIntentInput): Promise<PollPaymentIntentResult> {
+    assertPositiveAmount(input.amountUsd);
+    const providerIntentId =
+      input.providerIntentId ?? `intent_${shortHash(`${input.depositRequestId}:${input.method}`)}`;
+    return {
+      providerIntentId,
+      status: "CONFIRMED",
+      providerStatus: "simulated_confirmed",
+      usdcAmount: roundCents(input.amountUsd),
+      errorMessage: null,
+      rawPayload: {
+        providerIntentId,
+        depositRequestId: input.depositRequestId,
+        method: input.method,
+        status: "CONFIRMED",
+        mode: "simulated",
+      },
     };
   }
 
