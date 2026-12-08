@@ -105,7 +105,7 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
     assert.match(text, /factura electrónica/);
     assert.match(text, /Comisión de plataforma \(1%\): \$2\.00 USD/);
     assert.match(text, /Neto recibido por el huésped: \$133\.25 USD/);
-    assert.match(text, /Neto recibido por el alojamiento: \$64\.16 USD/);
+    assert.match(text, /Neto recibido por el alojamiento: \$64\.15 USD/);
   }
 
   // The pending receipt and the transition audit carry the same reproducible receipt.
@@ -233,4 +233,64 @@ test("escalateExpiredClaims skips claims already answered", async () => {
   const res = await escalateExpiredClaims({}, { ...tw.deps, db: { depositRequest: { findMany: async () => [deposit as never] }, claimDispute: { update: async () => { throw new Error("must not update"); } } }, transitionStatus: async () => { throw new Error("must not transition"); } });
   assert.deepEqual(res, { escalatedIds: [], errors: [] });
   assert.deepEqual(tw.sent, []);
+});
+
+test("ACCEPT delivers the guest receipt in the guest's preferred locale through sendTransactionalNotification", async () => {
+  const { sendTransactionalNotification } = await import("../server/notifications/service.ts");
+  const previousKey = process.env.EMAIL_PROVIDER_API_KEY;
+  process.env.EMAIL_PROVIDER_API_KEY = "re_test_key";
+  try {
+    for (const { locale, subject } of [{ locale: "en", subject: /Claim settled — your receipt/ }, { locale: undefined, subject: /Reclamo liquidado/ }]) {
+      const { deps, deposit } = createHarness();
+      (deposit.guest as { locale?: string }).locale = locale;
+      const bodies: Array<{ to: string[]; subject: string }> = [];
+      deps.notify = ((input: Parameters<typeof sendTransactionalNotification>[0]) => sendTransactionalNotification(input, {
+        db: { auditEvent: { create: async () => ({}) } },
+        fetch: (async (_url: unknown, init: { body: string }) => { bodies.push(JSON.parse(init.body)); return new Response(JSON.stringify({ id: "m1" }), { status: 200 }); }) as unknown as typeof fetch,
+      })) as unknown as ClaimResponseDeps["notify"];
+      await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+      await new Promise((r) => setImmediate(r));
+      const guestMail = bodies.find((b) => b.to[0] === "guest@test.com")!;
+      assert.match(guestMail.subject, subject);
+    }
+  } finally {
+    if (previousKey === undefined) delete process.env.EMAIL_PROVIDER_API_KEY; else process.env.EMAIL_PROVIDER_API_KEY = previousKey;
+  }
+});
+
+test("ACCEPT still pays out and persists when the RECEIPT_PENDING audit write fails", async () => {
+  const { deps, payouts, transitions, claim, escrow } = createHarness();
+  const auditEvent = deps.db!.auditEvent;
+  const create = auditEvent.create.bind(auditEvent);
+  auditEvent.create = (async (args: Parameters<typeof create>[0]) => {
+    if (args.data.eventType === CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING) throw new Error("audit db down");
+    return create(args);
+  }) as typeof create;
+  const res = await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+  assert.equal(payouts.length, 1);
+  assert.equal(transitions[0]?.toStatus, "RESOLVED_SPLIT");
+  assert.equal(claim.status, "RESOLVED_SPLIT");
+  assert.ok(escrow.releasedToGuestAmount);
+  assert.equal(res.claim.status, "RESOLVED_SPLIT");
+});
+
+test("ACCEPT audits the host notification outcome like the guest receipt", async () => {
+  const cases = [
+    { result: { ok: true, status: "SENT", mode: "resend", providerMessageId: "msg_h" }, expected: "SENT" },
+    { result: new Error("host mail down"), expected: "FAILED" },
+  ] as const;
+  for (const { result, expected } of cases) {
+    const { deps, auditEvents } = createHarness();
+    deps.notify = (async (input: { template: string }) => {
+      if (input.template === "CLAIM_ACCEPTED_BY_GUEST") { if (result instanceof Error) throw result; return result; }
+      return { ok: true, status: "SENT", mode: "simulated", providerMessageId: null };
+    }) as unknown as ClaimResponseDeps["notify"];
+    await respondToPartialClaim({ depositRequestId: "dep_1", actorId: "g_1", actorEmail: "guest@test.com", actorRole: "GUEST", action: "ACCEPT" }, deps);
+    await new Promise((r) => setImmediate(r));
+    const event = auditEvents.find((e) => e.eventType === CLAIM_RECEIPT_AUDIT_EVENTS.HOST_NOTIFICATION)!;
+    const metadata = event.metadata as Record<string, unknown>;
+    assert.equal(metadata.outcome, expected);
+    assert.equal(metadata.template, "CLAIM_ACCEPTED_BY_GUEST");
+    if (expected === "FAILED") assert.match(String(metadata.error), /host mail down/);
+  }
 });

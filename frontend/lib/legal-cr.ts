@@ -96,6 +96,27 @@ export function buildFiscalReceiptBreakdown(input: {
   const retainedNetAmount = input.settledNet?.retained ?? split?.hostNet ?? retainedAmount;
   const refundedNetAmount = input.settledNet?.refunded ?? split?.guestNet ?? refundedAmount;
 
+  // Printed fee/net lines must add up to the settled balance at display precision. Each
+  // line is rounded on its own, then the last net line absorbs the rounding residual. Only
+  // done when the exact figures already reconcile; otherwise lines are printed as-is.
+  const printed = { platformFee: fees?.platformFee ?? 0, networkFee: fees?.trustlessWorkFee ?? 0, retainedNet: retainedNetAmount, refundedNet: refundedNetAmount };
+  if (fees) {
+    const scale = input.currency === "CRC" ? 1 : 100;
+    const units = (n: number) => Math.round(n * scale);
+    const exactSum = fees.platformFee + fees.trustlessWorkFee + retainedNetAmount + refundedNetAmount;
+    if (Math.abs(exactSum - settledBalance) < 1e-6) {
+      const platformFee = units(fees.platformFee);
+      const networkFee = units(fees.trustlessWorkFee);
+      const retainedNet = units(retainedNetAmount);
+      const refundedNet = units(refundedNetAmount);
+      const residual = units(settledBalance) - platformFee - networkFee - retainedNet - refundedNet;
+      printed.platformFee = platformFee / scale;
+      printed.networkFee = networkFee / scale;
+      printed.retainedNet = (retainedNet + (retainedAmount > 0 ? residual : 0)) / scale;
+      printed.refundedNet = (refundedNet + (retainedAmount > 0 ? 0 : residual)) / scale;
+    }
+  }
+
   const lines = [
     `${custodyLabel}: ${formatFiscalAmount(depositAmount, input.currency)}`,
     // Gross claim amounts stay deposit-based; disclose the balance the escrow actually
@@ -107,10 +128,10 @@ export function buildFiscalReceiptBreakdown(input: {
     ...(invoiceNotice ? [`Monto retenido: ${formatFiscalAmount(retainedAmount, input.currency)}`, invoiceNotice] : []),
     ...(fees
       ? [
-          `Comisión de plataforma (${fees.platformFeePercent}%): ${formatFiscalAmount(fees.platformFee, input.currency)}`,
-          `Comisión de red Trustless Work (0.3%): ${formatFiscalAmount(fees.trustlessWorkFee, input.currency)}`,
-          `Neto recibido por el huésped: ${formatFiscalAmount(refundedNetAmount, input.currency)}`,
-          ...(retainedAmount > 0 ? [`Neto recibido por el alojamiento: ${formatFiscalAmount(retainedNetAmount, input.currency)}`] : []),
+          `Comisión de plataforma (${fees.platformFeePercent}%): ${formatFiscalAmount(printed.platformFee, input.currency)}`,
+          `Comisión de red Trustless Work (0.3%): ${formatFiscalAmount(printed.networkFee, input.currency)}`,
+          `Neto recibido por el huésped: ${formatFiscalAmount(printed.refundedNet, input.currency)}`,
+          ...(retainedAmount > 0 ? [`Neto recibido por el alojamiento: ${formatFiscalAmount(printed.retainedNet, input.currency)}`] : []),
         ]
       : []),
   ];

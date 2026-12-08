@@ -98,3 +98,35 @@ test("receipt uses the settled balance and nets when the live escrow differs fro
   assert.match(r.summaryText, /Monto devuelto al huésped: \$135\.00 USD/);
   assert.match(r.summaryText, /Monto retenido: \$65\.00 USD/);
 });
+
+function printedCents(text: string, label: RegExp): number {
+  const match = text.match(new RegExp(`${label.source}[^\\n]*?\\$([\\d,]+\\.\\d{2}) USD`));
+  assert.ok(match, `missing line ${label}`);
+  return Math.round(Number(match[1].replace(/,/g, "")) * 100);
+}
+
+function assertPrintedLinesReconcile(text: string, totalCents: number) {
+  const sum = printedCents(text, /Comisión de plataforma/) + printedCents(text, /Comisión de red/)
+    + printedCents(text, /Neto recibido por el huésped/) + printedCents(text, /Neto recibido por el alojamiento/);
+  assert.equal(sum, totalCents);
+}
+
+test("fiscal receipt printed fees and nets reconcile to the settled total at cent precision", () => {
+  // 200 / 65 / 1%: independent rounding printed 2.00 + 0.60 + 133.25 + 64.16 = 200.01.
+  const derived = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1 });
+  assertPrintedLinesReconcile(derived.summaryText, 20000);
+  // Same fixture through the settledNet path used by claim acceptance.
+  const settled = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1, settledBalance: 200, settledNet: { retained: 64.155, refunded: 133.245 } });
+  assertPrintedLinesReconcile(settled.summaryText, 20000);
+  // Numeric fields stay exact; only the printed text is reconciled.
+  assert.equal(settled.retainedNetAmount, 64.155);
+  assert.equal(settled.refundedNetAmount, 133.245);
+  const other = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", platformFeePercent: 1, settledBalance: 190, settledNet: { retained: 60.94725, refunded: 126.58275 } });
+  assertPrintedLinesReconcile(other.summaryText, 19000);
+});
+
+test("fiscal receipt reconciles when nothing is retained", () => {
+  const full = buildFiscalReceiptBreakdown({ depositAmount: 333.33, retainedAmount: 0, currency: "USDC", platformFeePercent: 1 });
+  const sum = printedCents(full.summaryText, /Comisión de plataforma/) + printedCents(full.summaryText, /Comisión de red/) + printedCents(full.summaryText, /Neto recibido por el huésped/);
+  assert.equal(sum, 33333);
+});

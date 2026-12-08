@@ -7,7 +7,7 @@ import {
   assertReleaseAllowed,
   type ReleaseGuardStore,
 } from "../compliance/release-guard.ts";
-import { sendTransactionalNotification } from "../notifications/service.ts";
+import { resolveNotificationLocale, sendTransactionalNotification } from "../notifications/service.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { resolveEscrowSplit } from "./escrow-split.ts";
@@ -15,7 +15,7 @@ import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedE
 import type { TransitionDepositInput } from "./transitions.ts";
 
 export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
-type Party = { id: string; email: string; stellarPublicKey: string | null };
+type Party = { id: string; email: string; stellarPublicKey: string | null; /** Preferred language, when the user record carries one; defaults to Spanish. */ locale?: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
 type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
@@ -48,6 +48,8 @@ export const CLAIM_RECEIPT_AUDIT_EVENTS = {
   RECEIPT_PENDING: "CLAIM_RECEIPT_PENDING",
   /** Guest receipt email outcome, the durable record for manual retry. */
   NOTIFICATION: "CLAIM_RECEIPT_NOTIFICATION",
+  /** Host acceptance email outcome. */
+  HOST_NOTIFICATION: "CLAIM_ACCEPTED_HOST_NOTIFICATION",
 } as const;
 
 export type ClaimReceiptNotificationOutcome = "SENT" | "SIMULATED" | "FAILED";
@@ -154,11 +156,11 @@ export async function respondToPartialClaim(
       guestNet: split.guestNet, feesWithheld: split.feesWithheld, settledBalance: split.settledBalance,
     };
     const hostNotification = {
-      to: deposit.host.email, template: "CLAIM_ACCEPTED_BY_GUEST" as const, depositRequestId: deposit.id,
+      to: deposit.host.email, template: "CLAIM_ACCEPTED_BY_GUEST" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(deposit.host.locale),
       data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, receipt: receipt.summaryText },
     };
     const guestNotification = {
-      to: guest.email, template: "CLAIM_ACCEPTED_RECEIPT" as const, depositRequestId: deposit.id,
+      to: guest.email, template: "CLAIM_ACCEPTED_RECEIPT" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(guest.locale),
       data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestNet, receipt: receipt.summaryText },
     };
     const payoutInput = split.guestNet > 0
@@ -166,12 +168,18 @@ export async function respondToPartialClaim(
       : null;
     // Durable receipt-pending record: if a later write fails after the on-chain resolve,
     // the settled figures and fiscal inputs survive for manual recovery.
-    await db.auditEvent.create({
-      data: {
-        depositRequestId: deposit.id, actorId, actorRole, eventType: CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING,
-        metadata: { ...settlementMetadata, receipt: receiptMetadata },
-      },
-    });
+    try {
+      await db.auditEvent.create({
+        data: {
+          depositRequestId: deposit.id, actorId, actorRole, eventType: CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING,
+          metadata: { ...settlementMetadata, receipt: receiptMetadata },
+        },
+      });
+    } catch (error) {
+      // The on-chain resolve already happened: payout and DB writes must still run. The
+      // settled figures are also persisted by the transition audit below.
+      console.error(JSON.stringify({ event: "CLAIM_RECEIPT_PENDING_AUDIT_FAILED", depositRequestId: deposit.id, contractId: escrow.contractId, releaseTxHash: split.resolveTxHash, error: error instanceof Error ? error.message : String(error) }));
+    }
     const payout = payoutInput ? await rail.initiatePayout(payoutInput) : null;
     // Transition before the escrow/claim writes: its audit row is the durable receipt, so a
     // later failure cannot erase the fiscal record of an already-settled on-chain split.
@@ -181,32 +189,38 @@ export async function respondToPartialClaim(
     });
     const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
     const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
-    void notify(hostNotification).catch(() => {});
-    let guestResult: NotificationResultLike | null = null;
-    try {
-      guestResult = await notify(guestNotification);
-    } catch (error) {
-      guestResult = { ok: false, status: "FAILED", error: error instanceof Error ? error.message : String(error) };
-    }
-    try {
-      await db.auditEvent.create({
-        data: {
-          depositRequestId: deposit.id, actorId, actorRole, eventType: CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION,
-          metadata: {
-            claimDisputeId: claim.id,
-            template: "CLAIM_ACCEPTED_RECEIPT",
-            outcome: classifyReceiptNotification(guestResult),
-            mode: guestResult?.mode ?? null,
-            providerMessageId: guestResult?.providerMessageId ?? null,
-            releaseTxHash: split.resolveTxHash,
-            ...(guestResult?.error ? { error: guestResult.error.slice(0, 500) } : {}),
+    const recordOutcome = async (eventType: string, template: string, result: NotificationResultLike | null) => {
+      try {
+        await db.auditEvent.create({
+          data: {
+            depositRequestId: deposit.id, actorId, actorRole, eventType,
+            metadata: {
+              claimDisputeId: claim.id,
+              template,
+              outcome: classifyReceiptNotification(result),
+              mode: result?.mode ?? null,
+              providerMessageId: result?.providerMessageId ?? null,
+              releaseTxHash: split.resolveTxHash,
+              ...(result?.error ? { error: result.error.slice(0, 500) } : {}),
+            },
           },
-        },
-      });
-    } catch {
-      // The claim is already settled; a failed outcome audit must not turn ACCEPT into an
-      // error the guest would retry.
-    }
+        });
+      } catch {
+        // The claim is already settled; a failed outcome audit must not turn ACCEPT into an
+        // error the guest would retry.
+      }
+    };
+    const deliver = async (input: typeof hostNotification | typeof guestNotification): Promise<NotificationResultLike> => {
+      try {
+        return await notify(input);
+      } catch (error) {
+        return { ok: false, status: "FAILED", error: error instanceof Error ? error.message : String(error) };
+      }
+    };
+    // The host email stays fire-and-forget so it cannot delay the response, but its outcome
+    // is audited the same way as the guest receipt.
+    void deliver(hostNotification).then((result) => recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.HOST_NOTIFICATION, "CLAIM_ACCEPTED_BY_GUEST", result));
+    await recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION, "CLAIM_ACCEPTED_RECEIPT", await deliver(guestNotification));
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 
