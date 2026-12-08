@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { getRoleRedirect } from "@/server/auth/route-access";
+import { getRoleRedirect, requiresSession } from "@/server/auth/route-access";
 import { buildRateLimitKey, getClientIp, getRateLimitRule, rateLimiter } from "@/lib/rate-limit";
 
 const SESSION_COOKIE_NAME = "rt_session";
@@ -82,12 +82,7 @@ export async function middleware(request: NextRequest) {
     if (!result.allowed) return rateLimitExceededResponse(rule.kind, result.retryAfterSeconds);
   }
 
-  const isProtected =
-    pathname === "/dashboard" ||
-    pathname.startsWith("/dashboard/") ||
-    pathname === "/admin" ||
-    pathname.startsWith("/admin/");
-  if (!isProtected) return NextResponse.next();
+  if (!requiresSession(pathname)) return NextResponse.next();
 
   const session = await verifyEdgeSession(request.cookies.get(SESSION_COOKIE_NAME)?.value);
   if (!session) {

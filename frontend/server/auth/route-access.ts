@@ -14,3 +14,12 @@ export function getRoleRedirect(pathname: string, role: string): string | null {
   if (isUnder(pathname, "/dashboard") && role === "GUEST") return "/mis-solicitudes";
   return null;
 }
+
+/** Pages that need a valid session; anonymous visitors go to /login. */
+export function requiresSession(pathname: string): boolean {
+  return (
+    isUnder(pathname, "/dashboard") ||
+    isUnder(pathname, "/admin") ||
+    pathname === "/mis-solicitudes"
+  );
+}
