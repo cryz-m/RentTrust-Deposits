@@ -50,7 +50,7 @@ export async function listDisputesForMediator(mediatorId: string, deps?: Mediati
   const db = await getDb(deps);
   return db.depositRequest.findMany({
     where: { status: { in: MEDIATION_STATUSES }, assignedMediatorId: mediatorId },
-    include: { property: true, host: true, guest: true, escrowRecord: true, evidenceFiles: { orderBy: { createdAt: "asc" } }, claimsDisputes: { orderBy: { createdAt: "desc" } } },
+    include: { property: true, host: true, guest: true, escrowRecord: true, evidenceFiles: { where: { verificationFailedAt: null }, orderBy: { createdAt: "asc" } }, claimsDisputes: { orderBy: { createdAt: "desc" } } },
     orderBy: { updatedAt: "desc" },
   });
 }

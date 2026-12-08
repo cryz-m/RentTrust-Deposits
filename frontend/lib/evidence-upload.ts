@@ -26,7 +26,7 @@ export async function uploadEvidenceFile(file: File, fields: EvidenceUploadField
   const data = (await res.json().catch(() => ({}))) as { evidenceId?: string; uploadUrl?: string; uploadHeaders?: Record<string, string>; error?: string };
   if (!res.ok || !data.evidenceId || !data.uploadUrl) return { ok: false, error: data.error ?? "No pudimos registrar el archivo." };
 
-  const put = await fetchFn(data.uploadUrl, { method: "PUT", headers: { "Content-Type": file.type, ...data.uploadHeaders }, body: file }).catch(() => null);
+  const put = await fetchFn(data.uploadUrl, { method: "PUT", headers: { "content-type": file.type, ...data.uploadHeaders }, body: file }).catch(() => null);
   if (!put?.ok) return { ok: false, error: "No pudimos subir el archivo. Probá de nuevo." };
 
   const confirm = await fetchFn(`/api/evidence/${encodeURIComponent(data.evidenceId)}/confirm`, { method: "POST" });
