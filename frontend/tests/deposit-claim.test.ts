@@ -16,7 +16,7 @@ function createHarness(status: DepositStatus = "CHECKOUT_REVIEW") {
       updateMany: async ({ where }) => { linked.push(...where.id.in); return { count: where.id.in.length }; },
     },
     claimDispute: {
-      create: async ({ data }) => ({ id: "claim_1", depositRequestId: String(data.depositRequestId), proposedById: String(data.proposedById), claimedAmount: data.claimedAmount, currency: String(data.currency), reason: String(data.reason), status: "PROPOSED" }),
+      create: async ({ data }) => ({ id: "claim_1", depositRequestId: String(data.depositRequestId), proposedById: String(data.proposedById), category: data.category as never, claimedAmount: data.claimedAmount, currency: String(data.currency), reason: String(data.reason), status: "PROPOSED" }),
     },
     auditEvent: { create: async ({ data }) => audits.push(data) },
   };
@@ -34,6 +34,7 @@ test("proposePartialClaim creates CLAIM_PROPOSED, links evidence, and pauses aut
   const { db, deposit, linked, audits } = createHarness("CHECKED_IN");
   const res = await proposePartialClaim({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST", category: "EXTRA_CONSUMPTION", claimedAmount: 65, reason: "Minibar items", evidenceFileIds: ["ev_1", "ev_2"] }, { db });
   assert.equal(res.claim.status, "PROPOSED");
+  assert.equal(res.claim.category, "EXTRA_CONSUMPTION");
   assert.equal(res.claim.reason, "[EXTRA_CONSUMPTION] Minibar items");
   assert.equal(deposit.status, "CLAIM_PROPOSED");
   assert.deepEqual(linked, ["ev_1", "ev_2"]);

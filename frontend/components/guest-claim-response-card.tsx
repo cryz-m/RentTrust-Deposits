@@ -3,13 +3,24 @@
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
 import { uploadEvidenceFile } from "@/lib/evidence-upload";
+import {
+  buildFiscalReceiptBreakdown,
+  resolveClaimCategory,
+  type ClaimCategory,
+} from "@/lib/legal-cr";
 
 export interface ClaimResponseCardProps {
   depositId: string;
   depositAmount: number;
   currency: string;
   hostEvidenceCount: number;
-  claim: { id: string; claimedAmount: number; reason: string; createdAt: string };
+  claim: {
+    id: string;
+    category?: ClaimCategory;
+    claimedAmount: number;
+    reason: string;
+    createdAt: string;
+  };
   onResolved: (nextStatus: "RESOLVED_SPLIT" | "DISPUTE_OPEN") => void;
 }
 
@@ -29,6 +40,12 @@ export function GuestClaimResponseCard({
   const [error, setError] = useState<string | null>(null);
 
   const refundAmount = Math.max(0, Number((depositAmount - claim.claimedAmount).toFixed(6)));
+  const fiscal = buildFiscalReceiptBreakdown({
+    depositAmount,
+    retainedAmount: claim.claimedAmount,
+    currency,
+    claimCategory: resolveClaimCategory(claim),
+  });
   const deadline = new Date(
     new Date(claim.createdAt).getTime() + 48 * 3_600_000,
   ).toLocaleDateString("es-CR", {
@@ -98,6 +115,11 @@ export function GuestClaimResponseCard({
         </span>
       </div>
       <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-sm text-slate-700">{claim.reason}</p>
+      {fiscal.invoiceNotice && (
+        <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
+          {fiscal.invoiceNotice}
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3.5 text-sm">
         <div>
           <p className="text-xs text-slate-600">Monto a deducir</p>

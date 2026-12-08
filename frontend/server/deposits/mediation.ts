@@ -1,5 +1,5 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import { buildFiscalReceiptBreakdown, resolveClaimCategory, type ClaimCategory } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -17,7 +17,7 @@ const MEDIATION_STATUSES: DepositStatus[] = ["DISPUTE_OPEN", "CLAIM_PROPOSED", "
 
 type Party = { id: string; email: string; name?: string | null; stellarPublicKey: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
-type ClaimData = { id: string; claimedAmount: unknown; reason: string; status: string; guestResponseNote: string | null; resolvedHostAmount?: unknown; resolvedGuestAmount?: unknown; mediatorResolutionNote?: string | null; createdAt: Date | string };
+type ClaimData = { id: string; category?: ClaimCategory | string | null; claimedAmount: unknown; reason: string; status: string; guestResponseNote: string | null; resolvedHostAmount?: unknown; resolvedGuestAmount?: unknown; mediatorResolutionNote?: string | null; createdAt: Date | string };
 type DepositData = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; currency: string; status: DepositStatus;
   property?: { id: string; name: string } | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
@@ -115,9 +115,16 @@ export async function resolveDisputeSplit(
     },
   });
 
-  const receipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, platformFeePercent: tx.trustlessWork.platformFeePercent }).summaryText;
+  const fiscalReceipt = buildFiscalReceiptBreakdown({
+    depositAmount: Number(deposit.amount),
+    retainedAmount: hostAmount,
+    currency: deposit.currency,
+    claimCategory: resolveClaimCategory(claim),
+    platformFeePercent: tx.trustlessWork.platformFeePercent,
+  });
+  const receipt = fiscalReceipt.summaryText;
   for (const to of [deposit.host.email, deposit.guest.email].filter(Boolean)) {
     void sendTransactionalNotification({ to, template: "DISPUTE_RESOLVED", depositRequestId: deposit.id, data: { hostAmount, guestAmount, currency: deposit.currency, reason: trimmedJustification, depositSlug: deposit.publicSlug, receipt } }).catch(() => {});
   }
-  return { deposit: updatedDeposit, escrow: updatedEscrow, claim: updatedClaim, releaseTxHash, hostPayout, guestPayout };
+  return { deposit: updatedDeposit, escrow: updatedEscrow, claim: updatedClaim, releaseTxHash, hostPayout, guestPayout, fiscalReceipt };
 }

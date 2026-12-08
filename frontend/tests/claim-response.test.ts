@@ -65,10 +65,11 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
   );
   for (const item of notifications) {
     const receipt = String(item.data?.receipt ?? "");
-    assert.match(receipt, /Garantía en custodia \(exenta de IVA\)/);
+    assert.match(receipt, /Garantía en custodia \(no sujeta \/ fuera del hecho generador del IVA mientras sea reembolsable\)/);
     assert.match(receipt, /Monto retenido: \$65\.00 USD/);
-    assert.match(receipt, /factura electrónica/i);
+    assert.match(receipt, /comprobante electrónico/i);
     assert.match(receipt, /Comisión de plataforma \(1%\)/);
+    assert.match(receipt, /IVA 13% incluido/);
   }
 });
 

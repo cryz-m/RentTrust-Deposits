@@ -35,12 +35,14 @@ export default function LegalTermsPage() {
         <section className="space-y-2 text-sm leading-relaxed">
           <h2 className="text-base font-bold text-slate-900">3. Separación fiscal y custodia (Ministerio de Hacienda)</h2>
           <p>
-            <strong>Garantía en custodia (exenta de IVA):</strong> los fondos depositados permanecen en resguardo temporal como garantía reembolsable y no
-            constituyen ingreso gravable ni pago por servicios de hospedaje mientras se mantengan en custodia o sean devueltos al huésped.
+            <strong>Garantía en custodia (no sujeta / fuera del hecho generador del IVA mientras sea reembolsable):</strong> los fondos depositados
+            permanecen en resguardo temporal como garantía reembolsable y no constituyen contraprestación, ingreso gravable ni pago por servicios de
+            hospedaje mientras se mantengan en custodia o sean devueltos al huésped.
           </p>
           <p>
-            En caso de aplicarse una retención parcial o total aprobada por daños o cargos cubiertos, el alojamiento es responsable de emitir la factura
-            electrónica correspondiente ante el Ministerio de Hacienda por el monto efectivamente retenido.
+            En caso de aplicarse una retención por consumo extra o renta/estadía pendiente, el alojamiento debe emitir el comprobante electrónico
+            correspondiente ante el Ministerio de Hacienda con IVA del 13%. Cuando la retención corresponda a indemnización o reposición por daños físicos
+            o llaves/accesos, el alojamiento debe verificar con su asesor fiscal la emisión de comprobantes aplicables.
           </p>
         </section>
 

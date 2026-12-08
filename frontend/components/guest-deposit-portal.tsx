@@ -7,6 +7,7 @@ import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
+import { isClaimCategory, type ClaimCategory } from "@/lib/legal-cr";
 
 interface AuthenticatedDepositDetail {
   id: string; publicSlug: string; guestName: string | null; guestEmail: string; reservationCode: string | null;
@@ -16,7 +17,7 @@ interface AuthenticatedDepositDetail {
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null; platformFeeBps?: number } | null;
-  latestClaim?: { id: string; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
+  latestClaim?: { id: string; category?: ClaimCategory; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
   evidenceSummary?: { total: number; byStage: Record<string, number> };
   arrivalEvidence?: ArrivalEvidenceItem[];
 }
@@ -26,7 +27,7 @@ interface PublicDepositData {
   checkInAt: string; checkoutAt: string; stayLengthDays?: number; stayReviewStatus?: string;
   checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
   reviewDeadlineAt?: string | null;
-  latestClaim?: { category: string } | null;
+  latestClaim?: { category: ClaimCategory | string } | null;
   property: { type: string; accessibilityFeatures?: string[]; accessibilityNotes?: string | null };
   authenticatedDetail?: AuthenticatedDepositDetail;
 }
@@ -112,6 +113,8 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED", "RESOLVED_SPLIT"].includes(deposit.status);
   const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN"].includes(deposit.status);
   const retainedAmount = deposit.status === "RESOLVED_SPLIT" ? (claim?.resolvedHostAmount ?? 0) : 0;
+  const rawCategory = claim?.category ?? deposit.latestClaim?.category;
+  const claimCategory = isClaimCategory(rawCategory) ? rawCategory : undefined;
   const platformFeePercent =
     detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
   const fields = [
@@ -190,7 +193,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
             id={detail.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
             reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={propertyLabel} guestName={guestName || detail.guestName}
             fundTxHash={detail.escrowRecord?.fundTxHash} releaseTxHash={detail.escrowRecord?.releaseTxHash}
-            retainedAmount={retainedAmount} platformFeePercent={platformFeePercent}
+            retainedAmount={retainedAmount} claimCategory={claimCategory} platformFeePercent={platformFeePercent}
           />
           {deposit.status !== "RELEASED" && deposit.status !== "RESOLVED_SPLIT" && (
             <ArrivalEvidenceCard

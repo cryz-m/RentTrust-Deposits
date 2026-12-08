@@ -187,6 +187,7 @@ test("authorized host, guest, and mediator sessions receive the private detail",
 test("parseClaimCategory derives a safe category from the stored reason prefix", () => {
   assert.equal(parseClaimCategory("[KEYS] No devolvió las llaves"), "KEYS");
   assert.equal(parseClaimCategory("[EXTRA_CONSUMPTION] Minibar"), "EXTRA_CONSUMPTION");
-  assert.equal(parseClaimCategory("[UNKNOWN] Algo"), "OTHER");
-  assert.equal(parseClaimCategory("sin categoría"), "OTHER");
+  assert.equal(parseClaimCategory("[UNPAID_RENT] Noche adicional"), "UNPAID_RENT");
+  assert.equal(parseClaimCategory("[UNKNOWN] Algo"), "DAMAGE");
+  assert.equal(parseClaimCategory("sin categoría"), "DAMAGE");
 });

@@ -1,5 +1,5 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import { buildFiscalReceiptBreakdown, resolveClaimCategory, type ClaimCategory } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -16,7 +16,7 @@ import type { TransitionDepositInput } from "./transitions.ts";
 export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
-type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
+type ClaimData = { id: string; depositRequestId: string; category?: ClaimCategory | string | null; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
 type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
@@ -100,12 +100,14 @@ export async function respondToPartialClaim(
       depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
       metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, payoutId: payout?.payoutId ?? null },
     });
-    const receipt = buildFiscalReceiptBreakdown({
+    const fiscalReceipt = buildFiscalReceiptBreakdown({
       depositAmount: depositGross,
       retainedAmount: resolvedHostAmount,
       currency: deposit.currency,
+      claimCategory: resolveClaimCategory(claim),
       platformFeePercent: tx.trustlessWork.platformFeePercent,
-    }).summaryText;
+    });
+    const receipt = fiscalReceipt.summaryText;
     notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, guestAmount: split.guestNet, receipt });
     const guestTo = guest.email || deposit.guestEmail;
     if (guestTo) {
@@ -116,7 +118,7 @@ export async function respondToPartialClaim(
         data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, guestAmount: split.guestNet, receipt },
       }).catch(() => {});
     }
-    return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
+    return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout, fiscalReceipt };
   }
 
   const trimmedNote = note?.trim() ?? "";

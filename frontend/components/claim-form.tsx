@@ -2,15 +2,17 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
-import type { ClaimCategory } from "@/server/deposits/claim";
 import { uploadEvidenceFile } from "@/lib/evidence-upload";
+import {
+  CLAIM_CATEGORIES,
+  CLAIM_CATEGORY_LABELS,
+  buildFiscalReceiptBreakdown,
+  type ClaimCategory,
+} from "@/lib/legal-cr";
 
-const CATEGORIES: ReadonlyArray<{ id: ClaimCategory; label: string }> = [
-  { id: "DAMAGE", label: "Daño" },
-  { id: "EXTRA_CONSUMPTION", label: "Consumo extra" },
-  { id: "KEYS", label: "Llaves" },
-  { id: "OTHER", label: "Otro" },
-];
+const CATEGORIES: ReadonlyArray<{ id: ClaimCategory; label: string }> = CLAIM_CATEGORIES.map(
+  (id) => ({ id, label: CLAIM_CATEGORY_LABELS[id] }),
+);
 const INPUT =
   "mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
 
@@ -81,6 +83,12 @@ export function ClaimForm({ depositId }: { depositId: string }) {
   const refund =
     depositAmount != null ? Math.max(0, Number((depositAmount - retained).toFixed(2))) : null;
   const validAmount = retained > 0 && (depositAmount == null || retained <= depositAmount);
+  const fiscalPreview = buildFiscalReceiptBreakdown({
+    depositAmount: depositAmount ?? retained,
+    retainedAmount: retained > 0 ? retained : 0,
+    currency,
+    claimCategory: category,
+  });
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -135,6 +143,20 @@ export function ClaimForm({ depositId }: { depositId: string }) {
             </p>
           </div>
         </div>
+        {(() => {
+          const submittedFiscal = buildFiscalReceiptBreakdown({
+            depositAmount: depositAmount ?? submitted.claimedAmount + submitted.guestRefundAmount,
+            retainedAmount: submitted.claimedAmount,
+            currency,
+            claimCategory: category,
+          });
+          return (
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+              <p className="font-semibold text-slate-900">{submittedFiscal.custodyLabel}</p>
+              {submittedFiscal.invoiceNotice && <p>{submittedFiscal.invoiceNotice}</p>}
+            </div>
+          );
+        })()}
         <Link
           href="/dashboard"
           className="inline-flex min-h-[44px] items-center rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white hover:bg-emerald-800"
@@ -206,6 +228,15 @@ export function ClaimForm({ depositId }: { depositId: string }) {
             {refund != null ? `${refund.toFixed(2)} ${currency}` : "—"}
           </p>
         </div>
+      </div>
+      <div className="space-y-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+        <p className="font-medium text-slate-800">{fiscalPreview.custodyLabel}</p>
+        <p>
+          {fiscalPreview.invoiceNotice ??
+            (category === "EXTRA_CONSUMPTION" || category === "UNPAID_RENT"
+              ? `Categoría ${fiscalPreview.claimCategoryLabel}: la retención por consumo o hospedaje requiere comprobante electrónico ante Hacienda con IVA del 13%.`
+              : `Categoría ${fiscalPreview.claimCategoryLabel}: retención indemnizatoria o de reposición, no de hospedaje; verifica con tu asesor fiscal si aplica comprobante electrónico.`)}
+        </p>
       </div>
       <label className="block text-sm font-medium text-slate-700">
         Descripción detallada

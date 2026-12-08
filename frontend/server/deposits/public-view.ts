@@ -1,6 +1,8 @@
-import { CLAIM_CATEGORIES, type ClaimCategory } from "./claim.ts";
+import { parseClaimCategory, resolveClaimCategory, type ClaimCategory } from "../../lib/legal-cr.ts";
 import { parsePropertyDescription } from "../properties/service.ts";
 import { canActorAccessDeposit, type ActorRole } from "../storage/presigned-s3.ts";
+
+export { parseClaimCategory };
 
 export interface PublicClaimView {
   category: ClaimCategory;
@@ -23,6 +25,7 @@ export interface PublicDepositView {
 
 export interface AuthenticatedClaimDetail {
   id: string;
+  category: ClaimCategory;
   status: string;
   claimedAmount: number;
   resolvedHostAmount: number | null;
@@ -106,6 +109,7 @@ export interface DepositViewRecord {
   } | null;
   claimsDisputes?: Array<{
     id: string;
+    category?: ClaimCategory | string | null;
     status: string;
     claimedAmount: unknown;
     resolvedHostAmount?: unknown;
@@ -128,12 +132,6 @@ export interface DepositViewer {
   email: string;
 }
 
-export function parseClaimCategory(reason: string): ClaimCategory {
-  const match = /^\[([A-Z_]+)\]/.exec(reason.trim());
-  const candidate = match?.[1];
-  return CLAIM_CATEGORIES.includes(candidate as ClaimCategory) ? (candidate as ClaimCategory) : "OTHER";
-}
-
 export function buildPublicDepositView(record: DepositViewRecord): PublicDepositView {
   const claim = record.claimsDisputes?.[0];
   return {
@@ -152,7 +150,7 @@ export function buildPublicDepositView(record: DepositViewRecord): PublicDeposit
       accessibilityFeatures: record.property.accessibilityFeatures ?? [],
       accessibilityNotes: record.property.accessibilityNotes ?? null,
     },
-    latestClaim: claim ? { category: parseClaimCategory(claim.reason) } : null,
+    latestClaim: claim ? { category: resolveClaimCategory(claim) } : null,
   };
 }
 
@@ -189,6 +187,7 @@ export function buildAuthenticatedDepositDetail(record: DepositViewRecord): Auth
     latestClaim: claim
       ? {
           id: claim.id,
+          category: resolveClaimCategory(claim),
           status: claim.status,
           claimedAmount: Number(claim.claimedAmount),
           resolvedHostAmount: claim.resolvedHostAmount != null ? Number(claim.resolvedHostAmount) : null,

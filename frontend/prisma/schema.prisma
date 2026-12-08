@@ -100,6 +100,13 @@ enum DepositHoldReleaseStatus {
   APPROVED
 }
 
+enum ClaimCategory {
+  DAMAGE
+  KEYS
+  EXTRA_CONSUMPTION
+  UNPAID_RENT
+}
+
 enum ClaimDisputeStatus {
   PROPOSED
   ACCEPTED_BY_GUEST
@@ -358,6 +365,7 @@ model ClaimDispute {
   id                     String             @id @default(cuid())
   depositRequestId       String
   proposedById           String
+  category               ClaimCategory      @default(DAMAGE)
   claimedAmount          Decimal            @db.Decimal(18, 6)
   currency               String             @default("USDC")
   reason                 String
