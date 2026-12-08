@@ -195,29 +195,47 @@ export async function saveCustomerIdentity(
   const now = input.now ?? new Date();
   const retentionUntil = calculateKycRetentionUntil(now, input.retentionDays ?? getKycRetentionDays());
   const key = getKycEncryptionKey();
-  const data = {
-    ...(userId ? { userId } : {}),
-    email,
-    documentType: input.documentType,
-    documentIdCiphertext: encryptKycDocumentId(normalizedDocumentId, key),
-    documentIdHash: hashKycDocumentId(normalizedDocumentId, key),
-    documentIdLast4: getKycDocumentLast4(normalizedDocumentId),
-    retentionUntil,
-    erasedAt: null,
-  };
+  const documentIdHash = hashKycDocumentId(normalizedDocumentId, key);
+  const documentIdLast4 = getKycDocumentLast4(normalizedDocumentId);
 
   let existing = userId ? await input.db.customer.findFirst({ where: { userId } }) : null;
   if (!existing && email) existing = await input.db.customer.findFirst({ where: { email } });
 
+  const fullData = {
+    ...(userId ? { userId } : {}),
+    email,
+    documentType: input.documentType,
+    documentIdCiphertext: encryptKycDocumentId(normalizedDocumentId, key),
+    documentIdHash,
+    documentIdLast4,
+    retentionUntil,
+    erasedAt: null,
+  };
+
   try {
     if (!existing) {
-      const customer = await input.db.customer.create({ data });
+      const customer = await input.db.customer.create({ data: fullData });
       return { customer, normalizedDocumentId };
     }
     if (existing.userId && userId && existing.userId !== userId) {
       throw new KycError("KYC record is already linked to another user.", 409);
     }
-    const customer = await input.db.customer.update({ where: { id: existing.id }, data });
+    // A Customer under legal hold cannot have identity columns rewritten (including
+    // re-encrypting documentIdCiphertext with a fresh IV). If the submitted identity
+    // matches the stored record, only update operational fields.
+    const nextUserId = userId ?? existing.userId;
+    const identityUnchanged =
+      nextUserId === existing.userId &&
+      email === existing.email &&
+      input.documentType === existing.documentType &&
+      documentIdHash === existing.documentIdHash &&
+      documentIdLast4 === existing.documentIdLast4 &&
+      existing.documentIdCiphertext !== null;
+    const updateData =
+      existing.legalHold && identityUnchanged
+        ? { retentionUntil, erasedAt: null }
+        : fullData;
+    const customer = await input.db.customer.update({ where: { id: existing.id }, data: updateData });
     return { customer, normalizedDocumentId };
   } catch (error) {
     if (isUniqueConstraintError(error)) throw new KycError("This document is already linked to another KYC record.", 409);

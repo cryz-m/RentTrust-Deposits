@@ -169,9 +169,13 @@ export function computeOnChainPolicySplit(input: {
   if (input.hostGross < 0 || input.hostGross > input.depositGross) throw new Error("Host share must be between 0 and the deposit amount.");
   if (!(input.balance > 0)) throw new Error("Escrow balance must be greater than zero.");
 
+  const settledHostGross =
+    input.balance === input.depositGross
+      ? input.hostGross
+      : round6((input.balance * input.hostGross) / input.depositGross);
   const policy = computePolicySettlement({
-    depositGross: input.depositGross,
-    retainedGross: input.hostGross,
+    depositGross: input.balance,
+    retainedGross: settledHostGross,
     platformFeePercent: input.platformFeePercent,
   });
   const { net: distributable } = computeEscrowFees(input.balance, input.platformFeePercent);

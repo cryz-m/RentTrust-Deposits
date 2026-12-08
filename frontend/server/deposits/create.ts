@@ -30,7 +30,7 @@ export interface DepositCreateDeps {
       create(args: { data: Record<string, unknown> }): Promise<DepositRequestRow>;
       findMany(args: {
         where: Record<string, unknown>; orderBy: { createdAt: "desc" };
-        include: { property: true; escrowRecord: true; evidenceFiles: true; claimsDisputes: true };
+        include: { property: true; escrowRecord: true; evidenceFiles: true | { where: { verificationFailedAt: null } }; claimsDisputes: true };
       }): Promise<DepositRequestRow[]>;
     };
     auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
@@ -121,6 +121,6 @@ export async function listHostDeposits(hostId: string, statusFilter?: string | n
   if (statusFilter?.trim()) where.status = statusFilter.trim();
   return db.depositRequest.findMany({
     where, orderBy: { createdAt: "desc" },
-    include: { property: true, escrowRecord: true, evidenceFiles: true, claimsDisputes: true },
+    include: { property: true, escrowRecord: true, evidenceFiles: { where: { verificationFailedAt: null } }, claimsDisputes: true },
   });
 }

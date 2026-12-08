@@ -83,6 +83,25 @@ export function createInMemoryE2EStore() {
         if (!d) throw new Error(`Deposit not found: ${where.id}`);
         return Object.assign(d, data, { updatedAt: new Date() }) as never;
       },
+      // Compare-and-swap used by escrow-operation.ts: equality on scalars, `status.in` and `escrowRecord.is: null`.
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        const d = deposits.get(String(where.id));
+        if (!d) return { count: 0 };
+        for (const [key, expected] of Object.entries(where)) {
+          if (key === "id") continue;
+          if (key === "status") {
+            if (!(expected as { in: string[] }).in.includes(String(d.status))) return { count: 0 };
+          } else if (key === "escrowRecord") {
+            if ([...escrows.values()].some((e) => e.depositRequestId === d.id)) return { count: 0 };
+          } else {
+            const actual = d[key] ?? null;
+            const same = expected instanceof Date && actual instanceof Date ? expected.getTime() === actual.getTime() : actual === expected;
+            if (!same) return { count: 0 };
+          }
+        }
+        Object.assign(d, data, { updatedAt: new Date() });
+        return { count: 1 };
+      },
     },
     depositHold: {
       findMany: async ({ where }: { where: { depositRequestId: string; status: string } }) =>

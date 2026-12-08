@@ -135,7 +135,7 @@ function createCancelHarness(opts: { checkInAt: Date | string }) {
 
   const deps: LifecycleDeps = {
     db: {
-      depositRequest: { findUnique: async () => deposit, update: async ({ data }) => Object.assign(deposit, data) },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }), update: async ({ data }) => Object.assign(deposit, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord, data) },
       depositHold: { findMany: async () => [] },
       auditEvent: { create: async ({ data }) => { auditEvents.push(data); return data; } },
@@ -277,4 +277,39 @@ test("on-chain split edge cases: tiny deposits and host share below its fee shar
   assert.equal(below.hostPayoutAmount, 0);
   assert.equal(below.hostFeeReceivable, 1.25);
   assert.equal(below.guestTopUp, 1.25);
+});
+
+test("non-refundable <48h guest cancel runs under the atomic escrow operation claim and rejects concurrent cancels", async () => {
+  const h = createCancelHarness({ checkInAt: LATE_CHECK_IN });
+  const depositObj = (await h.deps.db!.depositRequest.findUnique({ where: { id: "dep_late" }, include: {} })) as Record<string, unknown>;
+  depositObj.escrowOperation = null;
+  depositObj.escrowOperationStartedAt = null;
+  depositObj.escrowOperationTxHash = null;
+  depositObj.escrowOperationSteps = null;
+  depositObj.escrowOperationToken = null;
+  h.deps.db!.depositRequest.updateMany = async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+    for (const [k, expected] of Object.entries(where)) {
+      if (k === "status") {
+        if (!(expected as { in: string[] }).in.includes(String(depositObj.status))) return { count: 0 };
+        continue;
+      }
+      if ((depositObj[k] ?? null) !== expected) return { count: 0 };
+    }
+    Object.assign(depositObj, data);
+    return { count: 1 };
+  };
+  const origTransition = h.deps.transitionStatus!;
+  h.deps.transitionStatus = async (input) => {
+    depositObj.status = input.toStatus;
+    return origTransition(input);
+  };
+
+  const results = await Promise.allSettled([
+    cancelDepositBeforeCheckIn({ depositRequestId: "dep_late", actorId: "guest_1", actorRole: "GUEST", now: NOW }, h.deps),
+    cancelDepositBeforeCheckIn({ depositRequestId: "dep_late", actorId: "guest_1", actorRole: "GUEST", now: NOW }, h.deps),
+  ]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(results.filter((r) => r.status === "rejected").length, 1);
+  assert.equal(h.payouts.length, 1);
+  assert.equal(depositObj.escrowOperation, null);
 });

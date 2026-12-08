@@ -22,7 +22,7 @@ function createHarness(status: DepositStatus = "FUNDED", withEscrow = true) {
   };
   const deps: LifecycleDeps = {
     db: {
-      depositRequest: { findUnique: async () => deposit, update: async ({ data }) => Object.assign(deposit, data) },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }), update: async ({ data }) => Object.assign(deposit, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord!, data) },
       depositHold: { findMany: async () => [] },
       auditEvent: { create: async ({ data }) => { auditEvents.push(data); return data; } },

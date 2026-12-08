@@ -52,7 +52,7 @@ En lugar de guardar ese dinero en una cuenta bancaria propia de RentTrust, el di
 - **Por qué importa esto:**
   - Como la llave #4 puede firmar en nombre tanto del huésped como del anfitrión, **tener las 4 llaves juntas le da a la plataforma control práctico sobre todo el flujo de fondos**.
   - **Las llaves #1 y #2 juntas alcanzan para desviar un depósito:** la #1 abre una disputa y la #2 envía el dinero a cualquier dirección, sin firma del huésped ni del anfitrión.
-  - **Cómo las protegemos:** Guardar las 4 en un gestor de secretos seguro, nunca usar copias compartidas de desarrollo en producción, tener un plan de rotación y registrar un log de auditoría cada vez que se usan.
+  - **Cómo deben protegerse (decidido en el ADR 0001, D2; aún no implementado):** Guardar las 4 en un gestor de secretos seguro, nunca usar copias compartidas de desarrollo en producción, tener un plan de rotación y registrar un log de auditoría cada vez que se usan. La decisión está tomada. El almacenamiento de secretos, la rotación y el log de auditoría siguen pendientes (ver Parte 4).
   - La llave #4 solo deja de ser una "llave maestra de usuarios" cuando pasemos la firma al propio usuario (ver Pregunta 3).
 
 ---
@@ -146,7 +146,7 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 | **2** | Si pasamos a firma autorizada por el usuario (Opción B), ¿sigue aplicando el inciso ii (*transferencias de activos virtuales*) porque nuestro backend envía las transacciones? | Aunque el usuario apruebe cada firma desde su propio teléfono/sesión, ¿el hecho de que nuestro servidor reenvíe la transacción a Stellar nos sigue convirtiendo en PSAV? | **Posiblemente SÍ — deben confirmarlo abogados.** Pasar a Opción B elimina nuestra "llave maestra de usuario" (inciso iii), pero no elimina automáticamente el inciso ii. |
 | **3** | ¿Debemos inscribirnos ante SUGEF como PSAV desde ya por precaución, dado que no es una licencia? | ¿Conviene registrarnos preventivamente para que bancos, SINPE y anchors no nos cierren las puertas? | **Inclinarse por inscribirse si los abogados confirman que entramos en alcance** (o si los socios bancarios lo exigen). Habilita relaciones bancarias, aunque trae obligaciones completas de AML/KYC. |
 | **4** | ¿Necesitamos un oficial de cumplimiento dedicado, o puede la SUGEF autorizar una estructura más pequeña para nuestro volumen inicial? | ¿Un equipo pequeño en etapa piloto puede tener una estructura de cumplimiento más liviana autorizada por SUGEF en vez de contratar un oficial tiempo completo desde el día 1? | **Consultar con abogados y SUGEF.** La ley permite una estructura proporcional al riesgo autorizada por SUGEF, lo cual podría encajar con un piloto pequeño. |
-| **5** | ¿Existe ya un reglamento de CONASSIF o procedimiento de inscripción en SUGEF para PSAV, y qué monto mínimo exige KYC? | ¿A partir de cuántos dólares exactos debemos pedir cédula/identidad (KYC) al usuario? (Ojo: los US\$10,000 del art. 81 son para *registro de transacciones*, NO necesariamente el umbral de KYC). | **Planificar como si CADA depósito requiriera KYC** hasta que CONASSIF publique el umbral oficial. Diseñar KYC por niveles, topes por depósito/mes y bloqueo duro si falta KYC. |
+| **5** | ¿Cómo aplican los umbrales, el *Travel Rule* y el plazo de adecuación de 6 meses del Acuerdo SUGEF 13-19 (v7, 11 nov 2026), y cuál es el trámite de inscripción PSAV (dado que SUGEF 11-18 v12 aún omite el art. 15 quater)? | El reglamento AML de CONASSIF ya está vigente (**SUGEF 13-19 v7**): **clientes habituales** (anfitriones) requieren KYC completo; **clientes ocasionales** (huéspedes) activan KYC desde **US\$1,000** (único o acumulado en el mes), con trazabilidad mínima (*Travel Rule*) aun debajo de US\$1,000 (distinto de los US\$10,000 del art. 81). El formulario operativo de inscripción PSAV aún falta en SUGEF 11-18. | **Diseñar para KYC habitual (anfitriones) + suma mensual de US\$1,000 (huéspedes) + trazabilidad bajo umbral.** Confirmar con abogados/SUGEF cómo opera el *Travel Rule* junto al anchor regulado, la fecha exacta de adecuación (~mayo 2027) y el canal de registro PSAV. |
 | **6** | ¿Cómo cumplimos la obligación legal de *congelar de inmediato* activos de personas sancionadas si el dinero ya está bloqueado en un escrow on-chain? | Si el gobierno ordena congelar hoy el depósito de una persona investigada, nuestro escrow actual en Trustless Work no tiene botón de "congelar" (abrir una disputa bloquea la liberación normal, pero no lo diseñamos ni probamos como congelamiento). ¿Cómo cumplimos la ley? | **Requiere un nuevo ADR y guía legal.** Hoy no tenemos una forma probada de congelar un escrow ya fondeado; debemos diseñar un mecanismo de retención/congelamiento AML antes de Mainnet. |
 
 ---
@@ -155,7 +155,7 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 
 ### Ya decidido (Aceptado)
 - [x] **Usar Trustless Work** para los escrows en vez de programar un contrato Soroban propio (ADR 0001, D1).
-- [x] **Documentar y proteger estrictamente las 4 llaves de la plataforma** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2).
+- [x] **Documentar las 4 llaves de la plataforma y decidir cómo deben protegerse** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2). Esto registra solo la decisión. La protección en sí aún no está implementada (ver la lista de pendientes).
 - [x] **Nunca llamar a RentTrust "no custodial"** en UI, marketing ni docs mientras exista firma en servidor (ADR 0001, D3a).
 - [x] **Bloquear el fondeo si no se aceptaron los términos legales** (registro `TERMS_ACCEPTED`) e incluir recordatorios fiscales de Costa Rica (*Factura Electrónica*) en los correos de liquidación.
 
@@ -163,7 +163,8 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 - [ ] **Opinión escrita de abogados** sobre la clasificación PSAV (preguntas 1 a 3 arriba) y alcance ante SUGEF.
 - [ ] **Decidir el modelo de firma de billeteras para Mainnet** (Opción B — firma autorizada por el usuario en Privy — es la recomendada; hacer prueba técnica en Testnet).
 - [ ] **Verificar inscripción vigente ante SUGEF** de cada anchor y proveedor de tarjetas (SINPE, MoonPay, Ramp, etc.) antes de salir a producción.
-- [ ] **Implementar controles KYC/AML** (KYC por niveles, topes por depósito y mensuales, suma de depósitos relacionados y bloqueo de fondeo sin KYC).
+- [ ] **Implementar controles KYC/AML** alineados al Acuerdo SUGEF 13-19 v7 (KYC de cliente habitual para anfitriones, suma mensual de US\$1,000 para huéspedes, trazabilidad *Travel Rule*, retención AML de 5 años y bloqueo de fondeo sin KYC).
+- [ ] **Implementar la protección de las 4 llaves de la plataforma:** almacenamiento de secretos, plan de rotación y log de auditoría de cada uso (ADR 0001, D2 y consecuencia 3).
 - [ ] **Escribir un ADR sobre congelamiento / retenciones AML** para fondos ya bloqueados en escrows on-chain.
 - [ ] **Publicar términos legales definitivos en español** en `/legal/terms` (Ley 7472 protección al consumidor, Ley 8968 PRODHAB privacidad, Ley 7527 exclusión de hospedaje turístico corto).
 

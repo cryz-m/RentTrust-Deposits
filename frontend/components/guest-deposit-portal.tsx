@@ -95,7 +95,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
     } catch { setError("Error de conexión. Intenta nuevamente."); } finally { setSubmitting(false); }
   }
 
-  if (loading) return <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
+  if (loading) return <div role="status" className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
   if (notFound || !deposit) return (
     <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
       <h1 className="text-lg font-bold text-slate-900">Enlace de depósito no disponible</h1>
@@ -115,10 +115,10 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const platformFeePercent =
     detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
   const fields = [
-    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
-    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
-    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true],
-    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false],
+    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true, "name"],
+    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true, "email"],
+    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true, "tel"],
+    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false, "off"],
   ] as const;
 
   return (
@@ -273,9 +273,9 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
               {error}
             </p>
           )}
-          {fields.map(([label, type, val, setVal, placeholder, req]) => (
+          {fields.map(([label, type, val, setVal, placeholder, req, autoComplete]) => (
             <label key={label} className="block text-sm font-medium text-slate-700">
-              {label}<input type={type} required={req} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
+              {label}<input type={type} required={req} autoComplete={autoComplete} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
             </label>
           ))}
           <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
