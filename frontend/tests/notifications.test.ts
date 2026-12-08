@@ -15,6 +15,8 @@ const TEMPLATES: NotificationTemplate[] = [
   "CLAIM_ACCEPTED_RECEIPT",
   "CLAIM_DISPUTED_BY_GUEST",
   "CLAIM_ESCALATED",
+  "INTERNAL_REVIEW_PROPOSED",
+  "INTERNAL_REVIEW_APPEALED",
 ];
 
 test("renderNotificationEmail renders every template in es and en with branding and action link", () => {

@@ -7,7 +7,7 @@ import { respondToPartialClaim } from "../server/deposits/claim-response.ts";
 import { createDepositLink } from "../server/deposits/create.ts";
 import { deployDepositEscrow, fundDepositEscrow } from "../server/deposits/escrow.ts";
 import { cancelDepositBeforeCheckIn, extendDepositDates } from "../server/deposits/lifecycle.ts";
-import { resolveDisputeSplit } from "../server/deposits/mediation.ts";
+import { proposeInternalReviewResolution, recordPartyResolutionConsent } from "../server/deposits/mediation.ts";
 import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
 import { createE2EDeps } from "./helpers/e2e-harness.ts";
 import { completeOnboarding } from "./helpers/onboarding-fixtures.ts";
@@ -93,7 +93,7 @@ test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLV
   assert.ok(accepted.escrow?.releaseTxHash);
 });
 
-test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves split", async () => {
+test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Internal review proposal -> Bilateral consent -> RESOLVED_SPLIT", async () => {
   const { store, deps, depositId } = await setupFundedDeposit(500);
   const hostEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "host_1", uploaderRole: "HOST", stage: "CHECKOUT_CLAIM", storageKey: "k2", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "def", verifiedAt: new Date() } });
   const guestEv = await store.evidenceFile.create({ data: { depositRequestId: depositId, uploaderId: "guest_1", uploaderRole: "GUEST", stage: "DISPUTE_RESPONSE", storageKey: "k3", mimeType: "image/jpeg", sizeBytes: 1024, sha256Hash: "ghi", verifiedAt: new Date() } });
@@ -103,13 +103,20 @@ test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves s
   assert.equal((disputed.deposit as { status: string }).status, "DISPUTE_OPEN");
   await store.depositRequest.update({ where: { id: depositId }, data: { assignedMediatorId: "med_1" } });
 
-  const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 75, guestAmount: 425, justification: "Shared responsibility for lockbox" }, deps);
+  const proposed = await proposeInternalReviewResolution({ depositRequestId: depositId, reviewerId: "med_1", reviewerRole: "ADMIN_MEDIATOR", hostAmount: 75, guestAmount: 425, justification: "Shared responsibility for lockbox" }, deps);
+  assert.equal(proposed.claim.status, "PROPOSED_RESOLUTION");
+  const hostConsent = await recordPartyResolutionConsent({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, deps);
+  assert.equal(hostConsent.executed, false);
+  const resolved = await recordPartyResolutionConsent({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" }, deps);
+  assert.equal(resolved.executed, true);
   assert.equal((resolved.deposit as { status: string }).status, "RESOLVED_SPLIT");
   // 493.5 distributable, split 75/425 of the gross.
+  assert.ok("escrow" in resolved && resolved.escrow);
   assert.equal(resolved.escrow.releasedToHostAmount, 74.025);
   assert.equal(resolved.escrow.releasedToGuestAmount, 419.475);
   assert.equal(resolved.escrow.feesWithheldAmount, 6.5);
   assert.ok(resolved.releaseTxHash);
+  assert.ok(store.audits.some((a) => a.depositRequestId === depositId && a.eventType === "INTERNAL_REVIEW_PROPOSED"));
   assert.ok(store.audits.some((a) => a.depositRequestId === depositId && a.eventType === "DISPUTE_RESOLVED_SPLIT"));
 });
 

@@ -3,7 +3,7 @@ import { MediationPanel } from "@/components/mediation-panel";
 
 export default function AdminDisputesPage() {
   return (
-    <DashboardShell title="Panel interno de mediación" subtitle="Revisa evidencia comparativa y ejecuta la división on-chain para disputas abiertas.">
+    <DashboardShell title="Panel de revisión interna" subtitle="Revisa evidencia comparativa y emite propuestas justificadas sujetas a consentimiento bilateral.">
       <MediationPanel />
     </DashboardShell>
   );

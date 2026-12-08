@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
+  InternalReviewResolutionCard,
+  type InternalReviewClaimView,
+} from "@/components/internal-review-resolution-card";
+import {
   DASHBOARD_TABS,
   DEPOSITS_CHANGED_EVENT,
   formatCountdown,
@@ -28,6 +32,7 @@ interface DepositItem {
   reviewDeadlineAt?: string | null;
   property?: { name: string } | null;
   evidenceFiles?: Array<{ id: string; stage: string }>;
+  claimsDisputes?: InternalReviewClaimView[];
 }
 
 const TONE_CLASSES: Record<BadgeTone, string> = {
@@ -321,6 +326,32 @@ export function HostDashboard() {
                         Reportar daño
                       </Link>
                     )}
+                  </div>
+                )}
+
+                {deposit.status === "DISPUTE_OPEN" && deposit.claimsDisputes?.[0] && (
+                  <div className="mt-4 border-t border-slate-100 pt-4">
+                    <InternalReviewResolutionCard
+                      depositId={deposit.id}
+                      currency={deposit.currency}
+                      partyRole="HOST"
+                      claim={deposit.claimsDisputes[0]}
+                      onUpdated={({ depositStatus, claim: patch }) =>
+                        setDeposits((prev) =>
+                          prev.map((item) =>
+                            item.id === deposit.id
+                              ? {
+                                  ...item,
+                                  status: depositStatus,
+                                  claimsDisputes: item.claimsDisputes?.map((c, idx) =>
+                                    idx === 0 ? { ...c, ...patch } : c,
+                                  ),
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
                   </div>
                 )}
               </article>

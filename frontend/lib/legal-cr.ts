@@ -2,6 +2,28 @@ import { computeEscrowFees } from "./escrow-fees.ts";
 
 export const CURRENT_TERMS_VERSION = "2026-12-cr-v1";
 
+export interface PostConflictRacNotice {
+  leyRef: string;
+  optInRequired: true;
+  title: string;
+  summary: string;
+  designatedCenterNotice: string;
+}
+
+/**
+ * Costa Rica Ley N.º 7727: internal platform review is non-binding and never replaces
+ * accredited RAC mediation/arbitration. Post-conflict arbitration requires explicit opt-in.
+ */
+export const POST_CONFLICT_RAC_NOTICE: PostConflictRacNotice = {
+  leyRef: "Ley N.º 7727 (RAC · Costa Rica)",
+  optInRequired: true,
+  title: "Resolución alterna de conflictos voluntaria (opt-in post-conflicto)",
+  summary:
+    "La revisión interna de RentTrust no constituye mediación ni arbitraje vinculante. Tras la apelación, el depósito permanece inmovilizado en custodia (DISPUTE_OPEN) y no se ejecutará ninguna liquidación unilateral. Ambas partes pueden acordar voluntariamente acudir a un centro RAC acreditado, firmar un acuerdo mutuo o acudir a la vía judicial.",
+  designatedCenterNotice:
+    "Centro RAC acreditado y cláusula arbitral opt-in post-conflicto pendientes de designación legal definitiva antes de producción.",
+};
+
 export interface ConsentRecord {
   termsVersion: string;
   acceptedAt: string;

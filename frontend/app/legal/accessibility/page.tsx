@@ -28,7 +28,7 @@ export default function AccessibilityPage() {
           <section className="space-y-2 text-sm leading-relaxed">
             <h2 className="text-base font-bold text-slate-900">1. Compromiso</h2>
             <p>
-              RentTrust Deposits busca que huéspedes, anfitriones y personal de mediación puedan
+              RentTrust Deposits busca que huéspedes, anfitriones y personal de revisión interna puedan
               usar la plataforma sin barreras, incluidas las personas que navegan con teclado,
               lectores de pantalla, ampliación, contraste alto o tecnologías de asistencia.
             </p>

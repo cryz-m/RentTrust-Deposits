@@ -55,7 +55,7 @@ export function DashboardShell({ children, title, subtitle, role }: DashboardShe
     href === "/dashboard" ? pathname === href : pathname.startsWith(href);
   const links =
     effectiveRole === "ADMIN_MEDIATOR"
-      ? [...NAV_ITEMS, { href: "/admin/disputes", label: "Mediación" }]
+      ? [...NAV_ITEMS, { href: "/admin/disputes", label: "Revisión interna" }]
       : NAV_ITEMS;
 
   return (
