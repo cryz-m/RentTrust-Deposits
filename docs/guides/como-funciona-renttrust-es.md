@@ -52,7 +52,7 @@ En lugar de guardar ese dinero en una cuenta bancaria propia de RentTrust, el di
 - **Por qué importa esto:**
   - Como la llave #4 puede firmar en nombre tanto del huésped como del anfitrión, **tener las 4 llaves juntas le da a la plataforma control práctico sobre todo el flujo de fondos**.
   - **Las llaves #1 y #2 juntas alcanzan para desviar un depósito:** la #1 abre una disputa y la #2 envía el dinero a cualquier dirección, sin firma del huésped ni del anfitrión.
-  - **Cómo las protegemos:** Guardar las 4 en un gestor de secretos seguro, nunca usar copias compartidas de desarrollo en producción, tener un plan de rotación y registrar un log de auditoría cada vez que se usan.
+  - **Cómo deben protegerse (decidido en el ADR 0001, D2; aún no implementado):** Guardar las 4 en un gestor de secretos seguro, nunca usar copias compartidas de desarrollo en producción, tener un plan de rotación y registrar un log de auditoría cada vez que se usan. La decisión está tomada. El almacenamiento de secretos, la rotación y el log de auditoría siguen pendientes (ver Parte 4).
   - La llave #4 solo deja de ser una "llave maestra de usuarios" cuando pasemos la firma al propio usuario (ver Pregunta 3).
 
 ---
@@ -155,7 +155,7 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 
 ### Ya decidido (Aceptado)
 - [x] **Usar Trustless Work** para los escrows en vez de programar un contrato Soroban propio (ADR 0001, D1).
-- [x] **Documentar y proteger estrictamente las 4 llaves de la plataforma** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2).
+- [x] **Documentar las 4 llaves de la plataforma y decidir cómo deben protegerse** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2). Esto registra solo la decisión. La protección en sí aún no está implementada (ver la lista de pendientes).
 - [x] **Nunca llamar a RentTrust "no custodial"** en UI, marketing ni docs mientras exista firma en servidor (ADR 0001, D3a).
 - [x] **Bloquear el fondeo si no se aceptaron los términos legales** (registro `TERMS_ACCEPTED`) e incluir recordatorios fiscales de Costa Rica (*Factura Electrónica*) en los correos de liquidación.
 
@@ -164,6 +164,7 @@ En [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 - [ ] **Decidir el modelo de firma de billeteras para Mainnet** (Opción B — firma autorizada por el usuario en Privy — es la recomendada; hacer prueba técnica en Testnet).
 - [ ] **Verificar inscripción vigente ante SUGEF** de cada anchor y proveedor de tarjetas (SINPE, MoonPay, Ramp, etc.) antes de salir a producción.
 - [ ] **Implementar controles KYC/AML** (KYC por niveles, topes por depósito y mensuales, suma de depósitos relacionados y bloqueo de fondeo sin KYC).
+- [ ] **Implementar la protección de las 4 llaves de la plataforma:** almacenamiento de secretos, plan de rotación y log de auditoría de cada uso (ADR 0001, D2 y consecuencia 3).
 - [ ] **Escribir un ADR sobre congelamiento / retenciones AML** para fondos ya bloqueados en escrows on-chain.
 - [ ] **Publicar términos legales definitivos en español** en `/legal/terms` (Ley 7472 protección al consumidor, Ley 8968 PRODHAB privacidad, Ley 7527 exclusión de hospedaje turístico corto).
 
