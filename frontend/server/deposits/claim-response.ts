@@ -1,4 +1,5 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { buildFiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -113,7 +114,22 @@ export async function respondToPartialClaim(
         return { split, payout, updatedEscrow, updatedClaim, updatedDeposit };
       },
     );
-    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet });
+    const receipt = buildFiscalReceiptBreakdown({
+      depositAmount: depositGross,
+      retainedAmount: resolvedHostAmount,
+      currency: deposit.currency,
+      platformFeePercent: tx.trustlessWork.platformFeePercent,
+    }).summaryText;
+    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, guestAmount: split.guestNet, receipt });
+    const guestTo = guest.email || deposit.guestEmail;
+    if (guestTo) {
+      void notify({
+        to: guestTo,
+        template: "CLAIM_ACCEPTED_RECEIPT",
+        depositRequestId: deposit.id,
+        data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, guestAmount: split.guestNet, receipt },
+      }).catch(() => {});
+    }
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 

@@ -1,4 +1,6 @@
-# Non-Custodial Payment Rails Architecture
+# Payment Rails Architecture
+
+> Custody classification of the platform is decided in [ADR 0001](../architecture/decisions/0001-custody-escrow-and-regulatory-classification.md). Fiat custody stays with regulated providers; wallet custody is covered there.
 
 RentTrust abstracts fiat-to-USDC on-ramps and off-ramps behind `PaymentRailProvider` (`frontend/server/payments/rail-provider.ts`) so the platform never takes custody of guest or host fiat funds.
 

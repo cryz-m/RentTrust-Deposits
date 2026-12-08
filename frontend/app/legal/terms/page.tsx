@@ -52,6 +52,19 @@ export default function LegalTermsPage() {
           </p>
         </section>
 
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">5. Protección de datos personales (Ley N.º 8968 · PRODHAB)</h2>
+          <p>
+            En cumplimiento de la Ley de Protección de la Persona frente al Tratamiento de sus Datos Personales (Ley N.º 8968), los datos recopilados
+            (nombre, correo electrónico, teléfono, documento opcional de identificación, dirección IP y agente de usuario) se utilizan exclusivamente para
+            gestionar el depósito de garantía, verificar la identidad de las partes y resolver eventuales reclamos.
+          </p>
+          <p>
+            El titular puede solicitar el acceso, rectificación o eliminación de sus datos personales una vez concluido el período de resguardo y las
+            obligaciones legales de auditoría aplicables.
+          </p>
+        </section>
+
         <footer className="border-t border-slate-200 pt-4 text-xs text-slate-600">
           <nav aria-label="Enlaces legales y de navegación">
             <ul className="flex flex-wrap gap-x-5 gap-y-2">

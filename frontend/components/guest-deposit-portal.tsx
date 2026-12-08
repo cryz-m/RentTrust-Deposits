@@ -15,8 +15,8 @@ interface AuthenticatedDepositDetail {
     arrivalEvidenceWindowHours: number;
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
-  escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null } | null;
-  latestClaim?: { id: string; status: string; claimedAmount: number; currency: string; reason: string; createdAt: string } | null;
+  escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null; platformFeeBps?: number } | null;
+  latestClaim?: { id: string; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
   evidenceSummary?: { total: number; byStage: Record<string, number> };
   arrivalEvidence?: ArrivalEvidenceItem[];
 }
@@ -109,8 +109,11 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const propertyLabel = privateProperty?.name ?? PROPERTY_TYPE_LABELS[deposit.property.type] ?? "Alojamiento";
   const claim = detail?.latestClaim ?? null;
   const statusMeta = getDepositStatusMeta(deposit.status);
-  const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"].includes(deposit.status);
-  const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN", "RESOLVED_SPLIT"].includes(deposit.status);
+  const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED", "RESOLVED_SPLIT"].includes(deposit.status);
+  const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN"].includes(deposit.status);
+  const retainedAmount = deposit.status === "RESOLVED_SPLIT" ? (claim?.resolvedHostAmount ?? 0) : 0;
+  const platformFeePercent =
+    detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
   const fields = [
     ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
     ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
@@ -187,8 +190,9 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
             id={detail.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
             reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={propertyLabel} guestName={guestName || detail.guestName}
             fundTxHash={detail.escrowRecord?.fundTxHash} releaseTxHash={detail.escrowRecord?.releaseTxHash}
+            retainedAmount={retainedAmount} platformFeePercent={platformFeePercent}
           />
-          {deposit.status !== "RELEASED" && (
+          {deposit.status !== "RELEASED" && deposit.status !== "RESOLVED_SPLIT" && (
             <ArrivalEvidenceCard
               depositId={detail.id} status={deposit.status} checkInAt={deposit.checkInAt}
               checkedInAt={deposit.checkedInAt} arrivalEvidenceEndsAt={deposit.arrivalEvidenceEndsAt}
@@ -209,7 +213,23 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
         <GuestClaimResponseCard
           depositId={detail.id} depositAmount={deposit.amount} currency={deposit.currency}
           claim={claim} hostEvidenceCount={detail.evidenceSummary?.byStage?.CHECKOUT_CLAIM ?? 0}
-          onResolved={(nextStatus) => setDeposit((prev) => (prev ? { ...prev, status: nextStatus } : prev))}
+          onResolved={(nextStatus) =>
+            setDeposit((prev) => {
+              if (!prev) return prev;
+              const prevDetail = prev.authenticatedDetail;
+              const updatedDetail =
+                prevDetail && nextStatus === "RESOLVED_SPLIT" && prevDetail.latestClaim
+                  ? {
+                      ...prevDetail,
+                      latestClaim: {
+                        ...prevDetail.latestClaim,
+                        resolvedHostAmount: prevDetail.latestClaim.resolvedHostAmount ?? prevDetail.latestClaim.claimedAmount,
+                      },
+                    }
+                  : prevDetail;
+              return { ...prev, status: nextStatus, ...(updatedDetail ? { authenticatedDetail: updatedDetail } : {}) };
+            })
+          }
         />
       )}
 

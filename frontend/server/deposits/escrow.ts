@@ -57,7 +57,7 @@ export interface EscrowDeps extends EscrowTxDeps {
       upsert(args: { where: { depositRequestId: string }; create: Record<string, unknown>; update: Record<string, unknown> }): Promise<EscrowRecordData>;
       update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowRecordData>;
     };
-    auditEvent?: {
+    auditEvent: {
       findFirst(args: { where: { depositRequestId: string; eventType: string } }): Promise<{ id: string } | null>;
     };
   };
@@ -183,10 +183,8 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   if (!deposit.guestId || !deposit.guest) throw new EscrowServiceError("Guest account must be linked before funding escrow.", 400);
   if (deposit.guestId !== actorId) throw new EscrowServiceError("Only the linked guest can fund the escrow.", 403);
   if (deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Deposit must be PENDING_FUND to fund (current: ${deposit.status}).`, 409);
-  if (db.auditEvent?.findFirst) {
-    const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
-    if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
-  }
+  const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
+  if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
   assertHostOnboardingReady(deposit);
   assertStayReviewAllowsFunding(deposit);
 
