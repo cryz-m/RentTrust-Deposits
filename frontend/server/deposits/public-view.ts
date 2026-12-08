@@ -25,6 +25,7 @@ export interface AuthenticatedClaimDetail {
   id: string;
   status: string;
   claimedAmount: number;
+  resolvedHostAmount: number | null;
   currency: string;
   reason: string;
   createdAt: Date | string;
@@ -50,6 +51,7 @@ export interface AuthenticatedDepositDetail {
     releaseTxHash: string | null;
     fundedAt: Date | string | null;
     resolvedAt: Date | string | null;
+    platformFeeBps?: number;
   } | null;
   latestClaim: AuthenticatedClaimDetail | null;
   evidenceSummary: { total: number; byStage: Record<string, number> };
@@ -100,11 +102,13 @@ export interface DepositViewRecord {
     releaseTxHash?: string | null;
     fundedAt?: Date | string | null;
     resolvedAt?: Date | string | null;
+    platformFeeBps?: number | null;
   } | null;
   claimsDisputes?: Array<{
     id: string;
     status: string;
     claimedAmount: unknown;
+    resolvedHostAmount?: unknown;
     currency: string;
     reason: string;
     createdAt: Date | string;
@@ -179,6 +183,7 @@ export function buildAuthenticatedDepositDetail(record: DepositViewRecord): Auth
           releaseTxHash: record.escrowRecord.releaseTxHash ?? null,
           fundedAt: record.escrowRecord.fundedAt ?? null,
           resolvedAt: record.escrowRecord.resolvedAt ?? null,
+          ...(record.escrowRecord.platformFeeBps != null ? { platformFeeBps: record.escrowRecord.platformFeeBps } : {}),
         }
       : null,
     latestClaim: claim
@@ -186,6 +191,7 @@ export function buildAuthenticatedDepositDetail(record: DepositViewRecord): Auth
           id: claim.id,
           status: claim.status,
           claimedAmount: Number(claim.claimedAmount),
+          resolvedHostAmount: claim.resolvedHostAmount != null ? Number(claim.resolvedHostAmount) : null,
           currency: claim.currency,
           reason: claim.reason,
           createdAt: claim.createdAt,

@@ -89,8 +89,13 @@ export function createEscrowTestDeps(opts: { platformFeePercent?: number; balanc
       if (!state.disputed) return Response.json({ status: "FAILED", message: "Escrow not in dispute" }, { status: 500 });
       const total = (body.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0);
       // The contract requires distributions to total the current gross balance; fees come off on-chain.
-      if (state.balance !== null && Math.abs(total - state.balance) > 0.00001) {
-        return Response.json({ status: "FAILED", message: `distributions ${total} != balance ${state.balance}` }, { status: 500 });
+      // Compare integer stroops with no tolerance so a single-stroop mismatch cannot pass.
+      if (state.balance !== null) {
+        const totalStroops = Math.round(total * 1e7);
+        const balanceStroops = Math.round(state.balance * 1e7);
+        if (totalStroops !== balanceStroops) {
+          return Response.json({ status: "FAILED", message: `distributions ${total} (${totalStroops} stroops) != balance ${state.balance} (${balanceStroops} stroops)` }, { status: 500 });
+        }
       }
     }
     const source = String(body[SIGNER_FIELD[u.pathname]]);

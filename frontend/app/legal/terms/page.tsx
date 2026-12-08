@@ -8,7 +8,7 @@ export default function LegalTermsPage() {
       <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-2xl flex-1 px-4 py-10 text-slate-800 sm:px-6">
       <div className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
         <header className="space-y-1 border-b border-slate-200 pb-4">
-          <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">Costa Rica · Versión {CURRENT_TERMS_VERSION}</p>
+          <p className="text-sm font-semibold text-emerald-700">Costa Rica, versión {CURRENT_TERMS_VERSION}</p>
           <h1 className="text-2xl font-bold text-slate-900">Términos y Condiciones del Depósito de Garantía</h1>
           <p className="text-sm text-slate-600">Reglas aplicables al resguardo y devolución de depósitos en alojamientos temporales.</p>
         </header>
@@ -49,6 +49,19 @@ export default function LegalTermsPage() {
           <p>
             Al aceptar estos términos, se registra la versión vigente, fecha y hora exacta, dirección IP y agente de usuario como respaldo verificable. Las
             disputas se resuelven con base en evidencia fotográfica de llegada y salida.
+          </p>
+        </section>
+
+        <section className="space-y-2 text-sm leading-relaxed">
+          <h2 className="text-base font-bold text-slate-900">5. Protección de datos personales (Ley N.º 8968 · PRODHAB)</h2>
+          <p>
+            En cumplimiento de la Ley de Protección de la Persona frente al Tratamiento de sus Datos Personales (Ley N.º 8968), los datos recopilados
+            (nombre, correo electrónico, teléfono, documento opcional de identificación, dirección IP y agente de usuario) se utilizan exclusivamente para
+            gestionar el depósito de garantía, verificar la identidad de las partes y resolver eventuales reclamos.
+          </p>
+          <p>
+            El titular puede solicitar el acceso, rectificación o eliminación de sus datos personales una vez concluido el período de resguardo y las
+            obligaciones legales de auditoría aplicables.
           </p>
         </section>
 

@@ -1,13 +1,85 @@
 @import "tailwindcss";
 
-:root {
-  --background: #f8fafc;
-  --foreground: #0f172a;
+/*
+ * RentTrust visual system.
+ *
+ * The app's components are written against Tailwind's `slate` (neutrals) and
+ * `emerald` (brand) scales. Instead of touching every class, both scales are
+ * re-tuned here so the whole product shares one palette:
+ *   - slate   -> "basalt": cool, slightly green-tinted neutrals (ink + paper)
+ *   - emerald -> "lagoon": a deep sea-green brand color
+ * `sun` is the single accent, reserved for money that is held in escrow.
+ */
+@theme {
+  --color-slate-50: #f1f4f2;
+  --color-slate-100: #e4eae7;
+  --color-slate-200: #d3ddd9;
+  --color-slate-300: #b4c3bd;
+  --color-slate-400: #87978f;
+  --color-slate-500: #5e6e67;
+  --color-slate-600: #46554f;
+  --color-slate-700: #33413c;
+  --color-slate-800: #22302b;
+  --color-slate-900: #12221f;
+  --color-slate-950: #0a1513;
+
+  --color-emerald-50: #eaf5f3;
+  --color-emerald-100: #cfe9e4;
+  --color-emerald-200: #a3d3cb;
+  --color-emerald-300: #6fb7ac;
+  --color-emerald-400: #3e978b;
+  --color-emerald-500: #1d8074;
+  --color-emerald-600: #0f6e66;
+  --color-emerald-700: #0b5a53;
+  --color-emerald-800: #0a4843;
+  --color-emerald-900: #093b37;
+  --color-emerald-950: #04221f;
+
+  --color-sun-100: #fbefd2;
+  --color-sun-300: #f2cf7e;
+  --color-sun-400: #e8b04a;
+  --color-sun-700: #8a5a0c;
+
+  --radius-xl: 0.625rem;
+  --radius-2xl: 0.875rem;
+
+  --shadow-xs: 0 1px 0 0 rgb(18 34 31 / 0.04);
+  --shadow-sm: 0 1px 2px 0 rgb(18 34 31 / 0.06), 0 1px 0 0 rgb(18 34 31 / 0.03);
+  --shadow-md: 0 6px 16px -6px rgb(18 34 31 / 0.16);
 }
 
-body {
-  background-color: var(--background);
-  color: var(--foreground);
+@theme inline {
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-heading), var(--font-body), ui-sans-serif, sans-serif;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--color-slate-50);
+    color: var(--color-slate-900);
+    font-feature-settings: "ss01", "cv11";
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  ::selection {
+    background-color: var(--color-sun-300);
+    color: var(--color-slate-900);
+  }
 }
 
 /*
