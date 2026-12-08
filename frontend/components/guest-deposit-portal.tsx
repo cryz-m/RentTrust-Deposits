@@ -38,12 +38,14 @@ const PROPERTY_TYPE_LABELS: Record<string, string> = {
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("es-CR", { day: "numeric", month: "short", year: "numeric" });
 const fieldCls = "mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
 
-export function GuestDepositPortal({ slug }: { slug: string }) {
+type PortalUser = { id: string; email: string; role: string };
+
+export function GuestDepositPortal({ slug, initialUser = null }: { slug: string; initialUser?: PortalUser | null }) {
   const [deposit, setDeposit] = useState<PublicDepositData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [authUser, setAuthUser] = useState<{ id: string; email: string; role: string } | null>(null);
+  const [authUser, setAuthUser] = useState<PortalUser | null>(initialUser);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
@@ -53,6 +55,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const [error, setError] = useState<string | null>(null);
   const stepTwoRef = useRef<HTMLParagraphElement>(null);
   const stepThreeRef = useRef<HTMLDivElement>(null);
+  const isFirstLoad = useRef(true);
 
   useEffect(() => {
     if (step === 2) stepTwoRef.current?.focus();
@@ -61,7 +64,13 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetch(`/api/public/deposits/${encodeURIComponent(slug)}`), fetch("/api/auth/me").catch(() => null)])
+    // The session is resolved on the server for the first load; /api/auth/me is only needed after an in-portal login.
+    const skipMe = isFirstLoad.current;
+    isFirstLoad.current = false;
+    Promise.all([
+      fetch(`/api/public/deposits/${encodeURIComponent(slug)}`),
+      skipMe ? Promise.resolve(null) : fetch("/api/auth/me").catch(() => null),
+    ])
       .then(async ([depRes, meRes]) => {
         if (!active) return;
         if (!depRes.ok) return setNotFound(true);
