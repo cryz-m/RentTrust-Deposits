@@ -8,6 +8,7 @@ import {
   PROPERTY_DOCUMENT_TYPES,
   type PropertyDocumentType,
 } from "@/lib/property-onboarding";
+import { AccessibilityChecklist } from "@/components/accessibility-checklist";
 import type { PropertyDto } from "@/server/properties/service";
 
 const INPUT = "mt-1.5 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
@@ -67,7 +68,7 @@ export function HostOnboardingManager() {
   const [selectedId, setSelectedId] = useState("");
   const [documents, setDocuments] = useState<DocumentFormState>(emptyRows);
   const [declarationAccepted, setDeclarationAccepted] = useState(false);
-  const [features, setFeatures] = useState("");
+  const [features, setFeatures] = useState<string[]>([]);
   const [notes, setNotes] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -79,7 +80,7 @@ export function HostOnboardingManager() {
     setSelectedId(property.id);
     setDocuments(buildDocumentRows(property));
     setDeclarationAccepted(Boolean(property.swornDeclarationAcceptedAt));
-    setFeatures(property.accessibilityFeatures.join(", "));
+    setFeatures(property.accessibilityFeatures);
     setNotes(property.accessibilityNotes ?? "");
   }
 
@@ -156,7 +157,7 @@ export function HostOnboardingManager() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           declarationAccepted,
-          accessibilityFeatures: features.split(",").map((item) => item.trim()).filter(Boolean),
+          accessibilityFeatures: features,
           accessibilityNotes: notes,
           documents: payloadDocuments,
         }),
@@ -306,10 +307,9 @@ export function HostOnboardingManager() {
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
           <h2 className="text-base font-semibold text-slate-900">Accesibilidad del alojamiento</h2>
           <p className="mt-1 text-xs text-slate-500">Esta información se muestra al huésped en el enlace público del depósito.</p>
-          <label className="mt-4 block text-sm font-medium text-slate-700">
-            Características de accesibilidad (separadas por coma)
-            <input className={INPUT} value={features} onChange={(event) => setFeatures(event.target.value)} placeholder="Rampa de acceso, ascensor, baño adaptado" />
-          </label>
+          <div className="mt-4">
+            <AccessibilityChecklist value={features} onChange={setFeatures} />
+          </div>
           <label className="mt-4 block text-sm font-medium text-slate-700">
             Notas adicionales
             <textarea className={`${INPUT} min-h-[88px] py-2.5`} value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Detalles de acceso, estacionamiento accesible, etc." />

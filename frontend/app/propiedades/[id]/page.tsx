@@ -82,6 +82,41 @@ export default async function PropertyDetailPage({ params }: { params: Promise<{
                     </div>
                   </div>
                 )}
+                {(property.accessibility.features.length > 0 || property.accessibility.notes) && (
+                  <section aria-labelledby="property-accessibility-heading">
+                    <h2
+                      id="property-accessibility-heading"
+                      className="text-xs font-semibold text-slate-500"
+                    >
+                      Accesibilidad del alojamiento
+                    </h2>
+                    {property.accessibility.features.length > 0 && (
+                      <ul className="mt-1.5 flex flex-wrap gap-1.5">
+                        {property.accessibility.features.map((feature) => (
+                          <li
+                            key={feature}
+                            className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700"
+                          >
+                            {feature}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {property.accessibility.notes && (
+                      <p className="mt-1.5 text-sm text-slate-700">{property.accessibility.notes}</p>
+                    )}
+                    <p className="mt-1.5 text-xs text-slate-500">
+                      ¿Necesitas un ajuste?{" "}
+                      <Link
+                        href="/legal/accessibility#solicitar-ajuste"
+                        className="font-semibold text-emerald-700 underline underline-offset-2"
+                      >
+                        Solicítalo aquí
+                      </Link>
+                      .
+                    </p>
+                  </section>
+                )}
                 <ol className="space-y-2 border-t border-slate-100 pt-4 text-sm text-slate-600">
                   <li>
                     <span className="font-semibold text-slate-900">1.</span> Envías tu solicitud con

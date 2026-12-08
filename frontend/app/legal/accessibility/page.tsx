@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AccessibilityRequestForm } from "@/components/accessibility-request-form";
 import { SiteFooter } from "@/components/site-footer";
 
 export const metadata: Metadata = {
@@ -99,11 +100,13 @@ export default function AccessibilityPage() {
               5. Comentarios y solicitudes de ajuste
             </h2>
             <p>
-              Si encuentras una barrera de accesibilidad o necesitas un ajuste razonable, repórtalo
-              al anfitrión de tu estadía o por el canal de soporte que uses habitualmente con el
-              equipo de RentTrust. Incluye, si es posible, la página, el navegador o la tecnología
-              de asistencia que usas y una descripción del problema.
+              Si encuentras una barrera de accesibilidad o necesitas un ajuste razonable, completa
+              el siguiente formulario. Respondemos en un máximo de 5 días hábiles. También puedes
+              reportarlo al anfitrión de tu estadía.
             </p>
+            <div id="solicitar-ajuste" className="scroll-mt-6">
+              <AccessibilityRequestForm />
+            </div>
             <p className="rounded-lg bg-slate-50 p-3 text-slate-700">
               <strong>Correo de accesibilidad:</strong> pendiente de confirmación. Se publicará aquí
               cuando el responsable del servicio confirme el canal dedicado, igual que el correo de

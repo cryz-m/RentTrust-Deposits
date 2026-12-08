@@ -462,6 +462,19 @@ model AuditEvent {
   @@index([eventType])
 }
 
+model AccessibilityRequest {
+  id         String   @id @default(cuid())
+  name       String
+  email      String
+  message    String
+  propertyId String?
+  status     String   @default("OPEN")
+  respondBy  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([status, respondBy])
+}
+
 model Customer {
   id                   String           @id @default(cuid())
   userId               String?          @unique

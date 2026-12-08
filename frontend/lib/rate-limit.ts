@@ -53,6 +53,8 @@ export const OTP_REQUEST_POLICY: RateLimitPolicy = { limit: 5, windowMs: 10 * MI
 export const OTP_VERIFY_POLICY: RateLimitPolicy = { limit: 10, windowMs: 10 * MINUTE_MS };
 /** Public deposit links are read-heavy and can be shared widely. */
 export const PUBLIC_DEPOSITS_POLICY: RateLimitPolicy = { limit: 60, windowMs: MINUTE_MS };
+/** Public accommodation requests are unauthenticated writes that can email support. */
+export const ACCESSIBILITY_REQUEST_POLICY: RateLimitPolicy = { limit: 5, windowMs: 10 * MINUTE_MS };
 /** Evidence uploads are authenticated, expensive, and write data. */
 export const EVIDENCE_POLICY: RateLimitPolicy = { limit: 30, windowMs: MINUTE_MS };
 /** Login page requests do not touch the database, but still deserve a cap. */
@@ -73,6 +75,12 @@ const OTP_VERIFY_RULE: RateLimitRule = {
 const PUBLIC_DEPOSITS_RULE: RateLimitRule = {
   bucket: "api:public:deposits",
   policy: PUBLIC_DEPOSITS_POLICY,
+  kind: "api",
+};
+
+const ACCESSIBILITY_REQUEST_RULE: RateLimitRule = {
+  bucket: "api:public:accessibility-requests",
+  policy: ACCESSIBILITY_REQUEST_POLICY,
   kind: "api",
 };
 
@@ -134,6 +142,7 @@ export function getRateLimitRule(pathname: string): RateLimitRule | null {
   if (path === "/api/public/deposits" || path.startsWith("/api/public/deposits/")) {
     return PUBLIC_DEPOSITS_RULE;
   }
+  if (path === "/api/public/accessibility-requests") return ACCESSIBILITY_REQUEST_RULE;
   if (path === "/api/evidence" || path.startsWith("/api/evidence/")) return EVIDENCE_RULE;
   if (path === "/login") return LOGIN_RULE;
   return null;

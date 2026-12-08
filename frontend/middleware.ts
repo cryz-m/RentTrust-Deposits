@@ -103,6 +103,7 @@ export const config = {
     "/login",
     "/api/auth/otp/:path*",
     "/api/public/deposits/:path*",
+    "/api/public/accessibility-requests",
     "/api/evidence/:path*",
   ],
 };
