@@ -16,7 +16,7 @@ Organized by topic. New to the project or want every architecture and legal deci
 
 | ADR | Title | Status |
 | --- | --- | --- |
-| [0001](architecture/decisions/0001-custody-escrow-and-regulatory-classification.md) | Escrow provider, platform keys and custody classification | Accepted (D1, D2, D3a) / Proposed (D3b) |
+| [0001](architecture/decisions/0001-custody-escrow-and-regulatory-classification.md) | Escrow provider, platform keys, network, audit and custody classification | Accepted (D1, D2, D3a, D4, D5) / Proposed (D3b) |
 
 ## Adding an ADR
 
