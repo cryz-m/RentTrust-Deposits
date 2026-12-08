@@ -6,7 +6,6 @@ import {
   MAINNET_USDC_ISSUER,
   ProductionConfigError,
   assertProductionConfig,
-  assertProductionReadiness,
   checkPlatformUsdcTrustline,
   findProductionConfigProblems,
   getConfiguredStellarNetwork,
@@ -18,7 +17,7 @@ import {
   screenDepositForRelease,
 } from "../server/compliance/screening.ts";
 import { getNetworkPassphrase } from "../server/stellar/transactions.ts";
-import { getHealthStatus } from "../server/health.ts";
+import { getHealthReport, getHealthStatus, resetHealthCache } from "../server/health.ts";
 import {
   NotificationConfigurationError,
   isResendConfigured,
@@ -193,9 +192,9 @@ test("stellar passphrase: an explicit STELLAR_NETWORK_PASSPHRASE still wins", ()
 test("payment rail: production refuses every provider with PAYMENT_RAIL_NOT_CONFIGURED", () => {
   for (const env of [
     { NODE_ENV: "production" },
-    { NODE_ENV: "production", PAYMENT_RAIL_PROVIDER: "testnet-mock" },
-    { NODE_ENV: "development", APP_ENV: "production", PAYMENT_RAIL_PROVIDER: "testnet-mock" },
-    { APP_ENV: "mainnet", PAYMENT_RAIL_PROVIDER: "testnet-mock" },
+    { NODE_ENV: "production", PAYMENT_RAIL_MODE: "mock" },
+    { NODE_ENV: "development", APP_ENV: "production", PAYMENT_RAIL_MODE: "mock" },
+    { APP_ENV: "mainnet", PAYMENT_RAIL_MODE: "mock" },
   ]) {
     assert.throws(
       () => getPaymentRailProvider(env),
@@ -210,9 +209,8 @@ test("payment rail: production refuses every provider with PAYMENT_RAIL_NOT_CONF
 });
 
 test("a MAINNET build never skips the production guards because APP_ENV says staging", async () => {
-  const env = productionEnv({ APP_ENV: "staging", PAYMENT_RAIL_PROVIDER: "testnet-mock" });
+  const env = productionEnv({ APP_ENV: "staging", PAYMENT_RAIL_MODE: "mock" });
   assert.throws(() => assertProductionConfig(env), ProductionConfigError);
-  await assert.rejects(() => assertProductionReadiness(env, fetch), ProductionConfigError);
   assert.equal(resolvePaymentRailMode(env), "not-configured");
   assert.throws(() => getPaymentRailProvider(env), PaymentRailConfigurationError);
   // TESTNET staging keeps the documented opt-in mock.
@@ -221,9 +219,9 @@ test("a MAINNET build never skips the production guards because APP_ENV says sta
       NODE_ENV: "production",
       APP_ENV: "staging",
       NEXT_PUBLIC_STELLAR_NETWORK: "TESTNET",
-      PAYMENT_RAIL_PROVIDER: "testnet-mock",
+      PAYMENT_RAIL_MODE: "mock",
     }),
-    "testnet-mock",
+    "mock",
   );
 });
 
@@ -237,7 +235,7 @@ test("payment rail: the mock needs an explicit flag on deployed non-production b
       getPaymentRailProvider({
         NODE_ENV: "production",
         APP_ENV: "staging",
-        PAYMENT_RAIL_PROVIDER: "stripe",
+        PAYMENT_RAIL_MODE: "live",
       }),
     PaymentRailConfigurationError,
   );
@@ -245,15 +243,15 @@ test("payment rail: the mock needs an explicit flag on deployed non-production b
     getPaymentRailProvider({
       NODE_ENV: "production",
       APP_ENV: "staging",
-      PAYMENT_RAIL_PROVIDER: "testnet-mock",
+      PAYMENT_RAIL_MODE: "mock",
     }).constructor.name,
     "TestnetMockRailProvider",
   );
   // Local dev and tests keep the simulated default.
-  assert.equal(resolvePaymentRailMode({ NODE_ENV: "development" }), "testnet-mock");
-  assert.equal(resolvePaymentRailMode({ NODE_ENV: "test" }), "testnet-mock");
+  assert.equal(resolvePaymentRailMode({ NODE_ENV: "development" }), "mock");
+  assert.equal(resolvePaymentRailMode({ NODE_ENV: "test" }), "mock");
   assert.equal(
-    resolvePaymentRailMode({ NODE_ENV: "development", PAYMENT_RAIL_PROVIDER: "unknown" }),
+    resolvePaymentRailMode({ NODE_ENV: "development", PAYMENT_RAIL_MODE: "unknown" }),
     "not-configured",
   );
 });
@@ -305,7 +303,7 @@ test("email: simulated mode outside production is reported as SIMULATED, never S
 
 test("production config: a complete mainnet setup only lacks a live rail and a real screening provider", () => {
   assert.deepEqual(findProductionConfigProblems(productionEnv()), [
-    "PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)",
+    "PAYMENT_RAIL_MODE has no usable rail (PAYMENT_RAIL_NOT_CONFIGURED)",
     "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
   ]);
 });
@@ -348,7 +346,6 @@ test("production config: rejects Testnet values, malformed keys and shared role 
       STELLAR_NETWORK_PASSPHRASE: Networks.TESTNET,
       STELLAR_SPONSOR_SECRET_KEY: "SNOTAVALIDSEED",
       TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: releaseSigner.secret(),
-      TRUSTLESS_WORK_PLATFORM_FEE_BPS: "100",
       SANCTIONS_SCREENING_PROVIDER: "noop",
     }),
   );
@@ -359,7 +356,6 @@ test("production config: rejects Testnet values, malformed keys and shared role 
     "STELLAR_NETWORK_PASSPHRASE does not match MAINNET",
     "STELLAR_SPONSOR_SECRET_KEY is not a valid Stellar secret seed",
     "TRUSTLESS_WORK_RELEASE_SIGNER_SECRET and TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET must be different keys",
-    "TRUSTLESS_WORK_PLATFORM_FEE_BPS is not read; use TRUSTLESS_WORK_PLATFORM_FEE_PERCENT",
     "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
   ]) {
     assert.ok(problems.includes(expected), expected);
@@ -388,9 +384,9 @@ test("production config: rejects sanctions providers the screening module does n
   // The two providers that do exist are still refused in production.
   for (const provider of ["manual", "noop"]) {
     assert.ok(
-      findProductionConfigProblems(productionEnv({ SANCTIONS_SCREENING_PROVIDER: provider })).includes(
-        "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
-      ),
+      findProductionConfigProblems(
+        productionEnv({ SANCTIONS_SCREENING_PROVIDER: provider }),
+      ).includes("SANCTIONS_SCREENING_PROVIDER must be a real screening provider"),
       provider,
     );
   }
@@ -420,11 +416,6 @@ test("startup guard: production with problems throws, development and staging do
   );
   assert.doesNotThrow(() => assertProductionConfig(developmentEnv));
   assert.doesNotThrow(() => assertProductionConfig({ NODE_ENV: "production", APP_ENV: "staging" }));
-  await assert.rejects(
-    () => assertProductionReadiness(productionEnv(), async () => new Response("{}")),
-    ProductionConfigError,
-  );
-  assert.equal(await assertProductionReadiness(developmentEnv), null);
 });
 
 function horizon(
@@ -439,57 +430,109 @@ function horizon(
   return { fetchFn, calls };
 }
 
-test("startup readiness: static problems no longer skip the platform trustline check", async () => {
-  const reachable = horizon(200, [{ asset_code: "USDC", asset_issuer: MAINNET_USDC_ISSUER }]);
-  await assert.rejects(
-    () => assertProductionReadiness(productionEnv(), reachable.fetchFn),
-    (error: unknown) => {
-      assert.ok(error instanceof ProductionConfigError);
-      assert.deepEqual(error.problems, [
-        "PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)",
-        "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
-      ]);
-      return true;
-    },
-  );
-  // The missing rail is static; the trustline check still ran against Horizon.
-  assert.deepEqual(reachable.calls, [
-    `https://horizon.stellar.org/accounts/${platform.publicKey()}`,
-  ]);
-
-  const missingAccount = horizon(404);
-  await assert.rejects(
-    () => assertProductionReadiness(productionEnv(), missingAccount.fetchFn),
-    (error: unknown) => {
-      assert.ok(error instanceof ProductionConfigError);
-      assert.ok(
-        error.problems.includes(
-          "TRUSTLESS_WORK_PLATFORM_ADDRESS has no usable USDC trustline (ACCOUNT_NOT_FOUND)",
-        ),
-      );
-      return true;
-    },
-  );
-
-  // A Horizon outage is not itself a startup problem: no trustline entry is
-  // added for HORIZON_UNAVAILABLE, and the static problems still throw once.
-  let outageCalls = 0;
-  const outage = (async () => {
-    outageCalls += 1;
-    throw new Error("horizon down");
+test("startup validation is static: it never calls Horizon", () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = (() => {
+    throw new Error("startup must not use the network");
   }) as typeof fetch;
-  await assert.rejects(
-    () => assertProductionReadiness(productionEnv(), outage),
-    (error: unknown) => {
-      assert.ok(error instanceof ProductionConfigError);
-      assert.equal(
-        error.problems.some((problem) => problem.startsWith("TRUSTLESS_WORK_PLATFORM_ADDRESS")),
-        false,
-      );
-      return true;
-    },
+  try {
+    assert.throws(
+      () => assertProductionConfig(productionEnv()),
+      (error: unknown) => {
+        assert.ok(error instanceof ProductionConfigError);
+        assert.deepEqual(error.problems, [
+          "PAYMENT_RAIL_MODE has no usable rail (PAYMENT_RAIL_NOT_CONFIGURED)",
+          "SANCTIONS_SCREENING_PROVIDER must be a real screening provider",
+        ]);
+        return true;
+      },
+    );
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("payment rail: only mock exists; sandbox and live are refused until implemented", () => {
+  for (const mode of ["sandbox", "live"]) {
+    assert.equal(
+      resolvePaymentRailMode({ NODE_ENV: "development", PAYMENT_RAIL_MODE: mode }),
+      "not-configured",
+    );
+  }
+  assert.equal(
+    resolvePaymentRailMode({ NODE_ENV: "development", PAYMENT_RAIL_MODE: " Mock " }),
+    "mock",
   );
-  assert.equal(outageCalls, 1);
+  // The old variable name is not read any more.
+  assert.equal(
+    resolvePaymentRailMode({
+      NODE_ENV: "production",
+      APP_ENV: "staging",
+      PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    }),
+    "not-configured",
+  );
+});
+
+test("TRUSTLESS_WORK_PLATFORM_FEE_BPS is no longer special-cased", () => {
+  const problems = findProductionConfigProblems(
+    productionEnv({ TRUSTLESS_WORK_PLATFORM_FEE_BPS: "100" }),
+  );
+  assert.equal(
+    problems.some((problem) => problem.includes("FEE_BPS")),
+    false,
+  );
+});
+
+test("health reports the platform trustline, caches it and degrades only on a definitive failure", async () => {
+  resetHealthCache();
+  const now = new Date("2026-12-07T00:00:00.000Z");
+  const missing = horizon(404);
+  const health = await getHealthReport(productionEnv(), now, missing.fetchFn);
+  assert.equal(health.status, "degraded");
+  assert.deepEqual(health.platformTrustline, {
+    checked: true,
+    ok: false,
+    reason: "ACCOUNT_NOT_FOUND",
+  });
+  assert.equal(health.configured, false);
+  await getHealthReport(productionEnv(), now, missing.fetchFn);
+  assert.equal(missing.calls.length, 1, "second call within the TTL is served from cache");
+
+  resetHealthCache();
+  const ok = horizon(200, [{ asset_code: "USDC", asset_issuer: MAINNET_USDC_ISSUER }]);
+  const staging = {
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    PAYMENT_RAIL_MODE: "mock",
+    TRUSTLESS_WORK_PLATFORM_ADDRESS: platform.publicKey(),
+    STELLAR_HORIZON_URL: "https://horizon.stellar.org",
+    STELLAR_USDC_ASSET_ISSUER: MAINNET_USDC_ISSUER,
+    NEXT_PUBLIC_STELLAR_NETWORK: "MAINNET",
+  };
+  const withTrustline = await getHealthReport(staging, now, ok.fetchFn);
+  assert.deepEqual(withTrustline.platformTrustline, { checked: true, ok: true, reason: null });
+
+  resetHealthCache();
+  const outage = (async () => {
+    throw new Error("down");
+  }) as typeof fetch;
+  const unavailable = await getHealthReport(productionEnv(), now, outage);
+  assert.deepEqual(unavailable.platformTrustline, {
+    checked: true,
+    ok: false,
+    reason: "HORIZON_UNAVAILABLE",
+  });
+
+  resetHealthCache();
+  const dev = await getHealthReport(developmentEnv, now, outage);
+  assert.equal(dev.status, "ok");
+  assert.deepEqual(dev.platformTrustline, {
+    checked: false,
+    ok: null,
+    reason: "ADDRESS_NOT_CONFIGURED",
+  });
+  assert.equal(dev.configured, false);
 });
 
 test("trustline: platform address needs a USDC trustline with the configured issuer", async () => {
@@ -531,7 +574,7 @@ test("health reports modes and missing configuration without secret values", () 
   assert.equal(dev.status, "ok");
   assert.equal(dev.modes.production, false);
   assert.equal(dev.modes.trustlessWork, "simulated");
-  assert.equal(dev.modes.paymentRail, "testnet-mock");
+  assert.equal(dev.modes.paymentRail, "mock");
   assert.equal(dev.modes.email, "simulated");
   assert.equal(dev.modes.embeddedWallet, "deterministic-dev");
   assert.equal(dev.modes.stellarSponsor, "unsponsored");
@@ -581,10 +624,10 @@ test("health degrades when a deployed non-production build refuses its integrati
   const staging = getHealthStatus({
     NODE_ENV: "production",
     APP_ENV: "staging",
-    PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    PAYMENT_RAIL_MODE: "mock",
   });
   assert.equal(staging.modes.production, false);
-  assert.equal(staging.modes.paymentRail, "testnet-mock");
+  assert.equal(staging.modes.paymentRail, "mock");
   assert.equal(staging.modes.trustlessWork, "not-configured");
   assert.equal(staging.modes.embeddedWallet, "not-configured");
   assert.equal(staging.status, "degraded");
@@ -595,7 +638,7 @@ test("health degrades when a deployed non-production build refuses its integrati
   const readyStaging = getHealthStatus({
     NODE_ENV: "production",
     APP_ENV: "staging",
-    PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    PAYMENT_RAIL_MODE: "mock",
     TRUSTLESS_WORK_API_KEY: "tw_staging_key",
     EMBEDDED_WALLET_PROVIDER: "privy",
     EMBEDDED_WALLET_APP_ID: "privy-app",
@@ -624,11 +667,7 @@ test("runtime modes: environment and production cannot contradict", () => {
   ];
   for (const env of cases) {
     const modes = getRuntimeModes(env);
-    assert.equal(
-      modes.production,
-      modes.environment === "production",
-      JSON.stringify(env),
-    );
+    assert.equal(modes.production, modes.environment === "production", JSON.stringify(env));
   }
   assert.equal(getRuntimeModes({ APP_ENV: "", NODE_ENV: "production" }).environment, "production");
   assert.equal(getRuntimeModes({ APP_ENV: "   ", NODE_ENV: "production" }).production, true);
@@ -653,14 +692,14 @@ test("runtime modes mark dev fallbacks as not-configured when NODE_ENV=productio
   const modes = getRuntimeModes({
     NODE_ENV: "production",
     APP_ENV: "staging",
-    PAYMENT_RAIL_PROVIDER: "testnet-mock",
+    PAYMENT_RAIL_MODE: "mock",
   });
   assert.equal(modes.production, false);
   assert.equal(modes.trustlessWork, "not-configured");
   assert.equal(modes.embeddedWallet, "not-configured");
   assert.equal(modes.stellarSponsor, "not-configured");
   assert.equal(modes.platformKeys, "not-configured");
-  assert.equal(modes.paymentRail, "testnet-mock");
+  assert.equal(modes.paymentRail, "mock");
   assert.equal(modes.email, "simulated");
 });
 
@@ -678,7 +717,10 @@ test("MAINNET with APP_ENV=staging fails closed across screening, email, audit e
     TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: disputeResolver.secret(),
   };
 
-  const screening = await screenDepositForRelease({ depositRequestId: "dep_1" }, { env: mainnetStaging });
+  const screening = await screenDepositForRelease(
+    { depositRequestId: "dep_1" },
+    { env: mainnetStaging },
+  );
   assert.equal(screening.status, "ERROR");
 
   await assert.rejects(

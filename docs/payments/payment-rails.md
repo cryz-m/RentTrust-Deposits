@@ -13,7 +13,7 @@ RentTrust abstracts fiat-to-USDC on-ramps and off-ramps behind `PaymentRailProvi
    - After escrow release or dispute resolution, `initiatePayout` delegates USDC-to-fiat settlement to the configured anchor or card payout rail toward the beneficiary's bank or SINPE account.
 3. **Testnet Simulation**:
    - `TestnetMockRailProvider` models 0% SINPE fees and 2.9% + $0.30 card fees with deterministic intent IDs, simulated Testnet USDC delivery, and simulated off-ramp settlement.
-   - `getPaymentRailProvider` fails closed with `PAYMENT_RAIL_NOT_CONFIGURED` (HTTP 503) in production, because no live rail is implemented yet. It is called before any on-chain release, so a release or split never starts without a payout path. Deployed non-production builds (`NODE_ENV=production`, `APP_ENV=staging`) need `PAYMENT_RAIL_PROVIDER=testnet-mock`; local dev and tests default to the mock.
+   - `getPaymentRailProvider` fails closed with `PAYMENT_RAIL_NOT_CONFIGURED` (HTTP 503) in production, because no live rail is implemented yet. It is called before any on-chain release, so a release or split never starts without a payout path. Deployed non-production builds (`NODE_ENV=production`, `APP_ENV=staging`) need `PAYMENT_RAIL_MODE=mock`; local dev and tests default to the mock.
 
 ## Fee Absorption Policies (`FeeAbsorptionPolicy`)
 
