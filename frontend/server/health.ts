@@ -1,3 +1,4 @@
+import { isProductionOrMainnet } from "./compliance/screening.ts";
 import {
   findProductionConfigProblems,
   getRuntimeModes,
@@ -35,7 +36,7 @@ export function getHealthStatus(
   ].filter((mode): mode is string => mode !== null);
   return {
     status:
-      refusedFallbacks.length > 0 || (modes.production && missingConfiguration.length > 0)
+      refusedFallbacks.length > 0 || (isProductionOrMainnet(env) && missingConfiguration.length > 0)
         ? "degraded"
         : "ok",
     service: "renttrust-deposits",

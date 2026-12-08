@@ -157,7 +157,7 @@ export async function screenDepositForRelease(
   }
 
   const env = deps?.env ?? process.env;
-  const production = isProductionEnvironment(env);
+  const production = isProductionOrMainnet(env);
   const hasInjectedProvider = deps !== undefined && "provider" in deps;
 
   if (hasInjectedProvider && !deps?.provider) {

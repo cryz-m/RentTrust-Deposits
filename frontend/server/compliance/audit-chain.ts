@@ -29,7 +29,7 @@ import {
 } from "node:crypto";
 import { logStructured, REDACTED_VALUE, scrubSensitive } from "../observability/logger.ts";
 import { recordComplianceAudit, type ComplianceAuditActorRole } from "./audit.ts";
-import { isProductionEnvironment } from "./screening.ts";
+import { isProductionOrMainnet } from "./screening.ts";
 
 export const AUDIT_CHAIN_GENESIS_HASH = "0".repeat(64);
 export const AUDIT_CHAIN_CONTENT_VERSION = 1;
@@ -373,7 +373,7 @@ const DEV_SIGNING_SEED = createHash("sha256")
 const DEV_SIGNING_ENV_NAMES = new Set(["development", "dev", "test", "testing", "local"]);
 
 function isDevelopmentSigningEnvironment(env: NodeJS.ProcessEnv): boolean {
-  if (isProductionEnvironment(env)) return false;
+  if (isProductionOrMainnet(env)) return false;
   const environment = (env.APP_ENV?.trim() || env.NODE_ENV?.trim() || "").toLowerCase();
   return DEV_SIGNING_ENV_NAMES.has(environment);
 }

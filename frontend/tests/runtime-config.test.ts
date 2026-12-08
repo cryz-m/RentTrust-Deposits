@@ -12,6 +12,7 @@ import {
   getConfiguredStellarNetwork,
   getRuntimeModes,
 } from "../server/config/runtime-config.ts";
+import { getAuditExportSigningKey } from "../server/compliance/audit-chain.ts";
 import {
   isProductionEnvironment,
   screenDepositForRelease,
@@ -20,6 +21,7 @@ import { getNetworkPassphrase } from "../server/stellar/transactions.ts";
 import { getHealthStatus } from "../server/health.ts";
 import {
   NotificationConfigurationError,
+  isResendConfigured,
   sendTransactionalNotification,
 } from "../server/notifications/service.ts";
 import {
@@ -660,4 +662,56 @@ test("runtime modes mark dev fallbacks as not-configured when NODE_ENV=productio
   assert.equal(modes.platformKeys, "not-configured");
   assert.equal(modes.paymentRail, "testnet-mock");
   assert.equal(modes.email, "simulated");
+});
+
+test("MAINNET with APP_ENV=staging fails closed across screening, email, audit export and health", async () => {
+  const mainnetStaging: Record<string, string | undefined> = {
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    NEXT_PUBLIC_STELLAR_NETWORK: "MAINNET",
+    TRUSTLESS_WORK_API_KEY: "tw_live_key",
+    EMBEDDED_WALLET_PROVIDER: "privy",
+    EMBEDDED_WALLET_APP_ID: "privy-app",
+    EMBEDDED_WALLET_APP_SECRET: "privy-secret",
+    STELLAR_SPONSOR_SECRET_KEY: sponsor.secret(),
+    TRUSTLESS_WORK_RELEASE_SIGNER_SECRET: releaseSigner.secret(),
+    TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: disputeResolver.secret(),
+  };
+
+  const screening = await screenDepositForRelease({ depositRequestId: "dep_1" }, { env: mainnetStaging });
+  assert.equal(screening.status, "ERROR");
+
+  await assert.rejects(
+    () =>
+      sendTransactionalNotification(
+        { to: "guest@example.com", template: "DEPOSIT_FUNDED", depositRequestId: "dep_1" },
+        {
+          db: { auditEvent: { create: async () => ({}) } },
+          env: mainnetStaging,
+        },
+      ),
+    NotificationConfigurationError,
+  );
+
+  assert.throws(
+    () => getAuditExportSigningKey(mainnetStaging as NodeJS.ProcessEnv),
+    /AUDIT_EXPORT_SIGNING_KEY environment variable is required/,
+  );
+
+  const health = getHealthStatus(mainnetStaging);
+  assert.equal(health.status, "degraded");
+});
+
+test("isResendConfigured rejects case-variant placeholder values", () => {
+  for (const key of [
+    undefined,
+    "",
+    "   ",
+    "REPLACE-WITH-EMAIL-PROVIDER-API-KEY",
+    "prefix_replace_with_key",
+    "my-PLACEHOLDER-key",
+  ]) {
+    assert.equal(isResendConfigured({ EMAIL_PROVIDER_API_KEY: key }), false, String(key));
+  }
+  assert.equal(isResendConfigured({ EMAIL_PROVIDER_API_KEY: "re_live_123" }), true);
 });

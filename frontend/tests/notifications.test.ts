@@ -126,3 +126,28 @@ test("CLAIM_ACCEPTED_RECEIPT renders the guest receipt in Spanish and English", 
   assert.doesNotMatch(en.text, /Aceptaste el reclamo/);
   assert.doesNotMatch(en.text, /Monto devuelto al huésped/);
 });
+
+test("sendTransactionalNotification aborts a hanging fetch after timeoutMs and reports FAILED", async () => {
+  const audits: Array<Record<string, unknown>> = [];
+  const db = { auditEvent: { create: async ({ data }: { data: Record<string, unknown> }) => audits.push(data) } };
+  const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("Request aborted")));
+    })) as typeof fetch;
+
+  const res = await sendTransactionalNotification(
+    { to: "guest@example.com", template: "DEPOSIT_FUNDED", depositRequestId: "dep_timeout" },
+    {
+      db,
+      env: { EMAIL_PROVIDER_API_KEY: "re_test_key_123" },
+      fetch: hangingFetch,
+      timeoutMs: 10,
+    },
+  );
+  assert.equal(res.ok, false);
+  assert.equal(res.status, "FAILED");
+  assert.equal(res.mode, "resend");
+  assert.match(String(res.error), /abort/i);
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].eventType, "NOTIFICATION_FAILED");
+});
