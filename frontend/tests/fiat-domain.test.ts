@@ -285,3 +285,12 @@ test("payout encryption key loading prefers PAYOUT_ENCRYPTION_KEY, falls back to
 
   assert.equal(getPayoutEncryptionKey({ NODE_ENV: "test" } as NodeJS.ProcessEnv).length, 32);
 });
+
+test("ledger micro-units: exact numbers, exponent forms, Decimal(18,6) bound, no PROCESSING->EXPIRED", () => {
+  assert.equal(toLedgerMicroUnits(0.1 + 0.2), 300000n);
+  assert.equal(toLedgerMicroUnits(1e-6), 1n);
+  assert.throws(() => toLedgerMicroUnits(1e21));
+  assert.throws(() => toLedgerMicroUnits("1000000000000.000000"));
+  assert.equal(toLedgerMicroUnits("999999999999.999999"), 999999999999999999n);
+  assert.equal(canTransitionPaymentIntentStatus("PROCESSING", "EXPIRED"), false);
+});

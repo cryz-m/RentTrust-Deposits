@@ -29,7 +29,7 @@ export const PAYMENT_INTENT_TRANSITIONS: Record<
 > = {
   CREATED: ["PENDING", "PROCESSING", "FAILED", "EXPIRED"],
   PENDING: ["PROCESSING", "CONFIRMED", "FAILED", "EXPIRED"],
-  PROCESSING: ["CONFIRMED", "FAILED", "EXPIRED"],
+  PROCESSING: ["CONFIRMED", "FAILED"],
   CONFIRMED: ["REFUNDED"],
   FAILED: [],
   EXPIRED: [],
@@ -145,6 +145,7 @@ export function assertPayoutTransition(from: PayoutStatus, to: PayoutStatus): vo
 }
 
 const LEDGER_SCALE_DIGITS = 6;
+const LEDGER_PRECISION_DIGITS = 18;
 const LEDGER_SCALE = 1_000_000n;
 
 export type LedgerAmountInput = number | string;
@@ -173,7 +174,13 @@ export function toLedgerMicroUnits(value: LedgerAmountInput, fieldName = "amount
     if (!Number.isFinite(value)) {
       throw new LedgerBalanceError(`Ledger ${fieldName} must be a finite number.`);
     }
-    raw = String(value);
+    if (Math.abs(value) > Number.MAX_SAFE_INTEGER / 1_000_000) {
+      throw new LedgerBalanceError(
+        `Ledger ${fieldName} is too large to be represented exactly as a number; pass a decimal string.`,
+      );
+    }
+    // toFixed avoids exponent notation (1e-7) and float drift in String().
+    raw = value.toFixed(LEDGER_SCALE_DIGITS);
   } else if (typeof value === "string") {
     raw = value.trim();
   } else {
@@ -193,6 +200,10 @@ export function toLedgerMicroUnits(value: LedgerAmountInput, fieldName = "amount
     throw new LedgerBalanceError(
       `Ledger ${fieldName} exceeds maximum precision of ${LEDGER_SCALE_DIGITS} decimal places.`,
     );
+  }
+
+  if (wholePart.replace(/^0+(?=\d)/, "").length > LEDGER_PRECISION_DIGITS - LEDGER_SCALE_DIGITS) {
+    throw new LedgerBalanceError(`Ledger ${fieldName} exceeds Decimal(18,6) maximum.`);
   }
 
   const paddedFrac = fracPart.padEnd(LEDGER_SCALE_DIGITS, "0");

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isAdminAssignedToCase } from "@/server/auth/case-access";
 import { getSessionFromRequest } from "@/server/auth/session";
 import { prisma } from "@/server/db";
-import { FEE_ABSORPTION_POLICIES, getPaymentRailProvider, PAYMENT_METHODS, type FeeAbsorptionPolicy, type PaymentMethod } from "@/server/payments/rail-provider";
+import { FEE_ABSORPTION_POLICIES, getPaymentRailProvider, PAYMENT_METHODS, PaymentRailConfigurationError, type FeeAbsorptionPolicy, type PaymentMethod } from "@/server/payments/rail-provider";
 
 export async function POST(request: Request) {
   const session = getSessionFromRequest(request);
@@ -21,7 +21,13 @@ export async function POST(request: Request) {
     : deposit.hostId === session.userId || deposit.guestId === session.userId || deposit.guestEmail.toLowerCase() === session.email.toLowerCase();
   if (!isParticipant) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
-  const provider = getPaymentRailProvider();
+  let provider: ReturnType<typeof getPaymentRailProvider>;
+  try {
+    provider = getPaymentRailProvider();
+  } catch (error) {
+    if (error instanceof PaymentRailConfigurationError) return NextResponse.json({ error: error.message, code: error.code }, { status: error.status });
+    throw error;
+  }
   const amountUsd = Number(deposit.amount);
   const feeEstimate = provider.estimateFees({ amountUsd, method, policy: feePolicy });
   const intent = await provider.createDepositIntent({ depositRequestId: deposit.id, amountUsd, method, policy: feePolicy, guestPublicKey: deposit.guest?.stellarPublicKey ?? session.stellarPublicKey ?? undefined });

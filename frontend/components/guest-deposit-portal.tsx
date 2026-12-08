@@ -38,12 +38,14 @@ const PROPERTY_TYPE_LABELS: Record<string, string> = {
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("es-CR", { day: "numeric", month: "short", year: "numeric" });
 const fieldCls = "mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
 
-export function GuestDepositPortal({ slug }: { slug: string }) {
+type PortalUser = { id: string; email: string; role: string };
+
+export function GuestDepositPortal({ slug, initialUser = null }: { slug: string; initialUser?: PortalUser | null }) {
   const [deposit, setDeposit] = useState<PublicDepositData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [authUser, setAuthUser] = useState<{ id: string; email: string; role: string } | null>(null);
+  const [authUser, setAuthUser] = useState<PortalUser | null>(initialUser);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
@@ -53,6 +55,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const [error, setError] = useState<string | null>(null);
   const stepTwoRef = useRef<HTMLParagraphElement>(null);
   const stepThreeRef = useRef<HTMLDivElement>(null);
+  const isFirstLoad = useRef(true);
 
   useEffect(() => {
     if (step === 2) stepTwoRef.current?.focus();
@@ -61,7 +64,13 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetch(`/api/public/deposits/${encodeURIComponent(slug)}`), fetch("/api/auth/me").catch(() => null)])
+    // The session is resolved on the server for the first load; /api/auth/me is only needed after an in-portal login.
+    const skipMe = isFirstLoad.current;
+    isFirstLoad.current = false;
+    Promise.all([
+      fetch(`/api/public/deposits/${encodeURIComponent(slug)}`),
+      skipMe ? Promise.resolve(null) : fetch("/api/auth/me").catch(() => null),
+    ])
       .then(async ([depRes, meRes]) => {
         if (!active) return;
         if (!depRes.ok) return setNotFound(true);
@@ -95,7 +104,7 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
     } catch { setError("Error de conexión. Intenta nuevamente."); } finally { setSubmitting(false); }
   }
 
-  if (loading) return <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
+  if (loading) return <div role="status" className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
   if (notFound || !deposit) return (
     <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
       <h1 className="text-lg font-bold text-slate-900">Enlace de depósito no disponible</h1>
@@ -115,10 +124,10 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const platformFeePercent =
     detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
   const fields = [
-    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
-    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
-    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true],
-    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false],
+    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true, "name"],
+    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true, "email"],
+    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true, "tel"],
+    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false, "off"],
   ] as const;
 
   return (
@@ -273,9 +282,9 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
               {error}
             </p>
           )}
-          {fields.map(([label, type, val, setVal, placeholder, req]) => (
+          {fields.map(([label, type, val, setVal, placeholder, req, autoComplete]) => (
             <label key={label} className="block text-sm font-medium text-slate-700">
-              {label}<input type={type} required={req} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
+              {label}<input type={type} required={req} autoComplete={autoComplete} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
             </label>
           ))}
           <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">

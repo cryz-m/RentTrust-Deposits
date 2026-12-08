@@ -317,6 +317,17 @@ model DepositRequest {
   releasedAt            DateTime?
   cancelledAt           DateTime?
   notes                 String?
+  // In-flight escrow operation claim (server/deposits/escrow-operation.ts).
+  // The signed transaction hash is stored before submission so a retry can
+  // check Horizon instead of submitting twice.
+  escrowOperation          String?
+  escrowOperationStartedAt DateTime?
+  escrowOperationTxHash    String?
+  // JSON `{ [step]: hash }`: the signed hash of every transaction of a multi-step operation
+  // (approve + release, start + resolve dispute), so a retry skips the steps that landed.
+  escrowOperationSteps     String?
+  // Opaque per-claim fence: a taken-over attempt cannot clear or overwrite it.
+  escrowOperationToken     String?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
@@ -345,6 +356,7 @@ model DepositRequest {
   @@index([guestEmail])
   @@index([assignedMediatorId])
   @@index([publicSlugExpiresAt])
+  @@index([escrowOperation, escrowOperationStartedAt])
 }
 
 model EscrowRecord {
@@ -369,17 +381,16 @@ model EscrowRecord {
   deployTxHash           String?
   fundTxHash             String?
   releaseTxHash          String?
-  paymentIntentId        String?
+  paymentIntentId        String?       @unique
   fundedAt               DateTime?
   resolvedAt             DateTime?
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
   paymentIntent  PaymentIntent? @relation(fields: [paymentIntentId], references: [id], onDelete: SetNull)
 
   @@index([network])
-  @@index([paymentIntentId])
 }
 
 model EvidenceFile {
@@ -396,9 +407,13 @@ model EvidenceFile {
   sha256Hash       String
   notes            String?
   verifiedAt       DateTime?
+  // Set when the server re-hash does not match. The row is kept as a record of
+  // the failed upload; physical deletes are blocked by a database trigger.
+  verificationFailedAt      DateTime?
+  verificationFailureReason String?
   createdAt        DateTime      @default(now())
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
   claimDispute   ClaimDispute?  @relation(fields: [claimDisputeId], references: [id], onDelete: SetNull)
   uploader       User           @relation("EvidenceUploader", fields: [uploaderId], references: [id], onDelete: Restrict)
 
@@ -426,7 +441,7 @@ model ClaimDispute {
   createdAt              DateTime           @default(now())
   updatedAt              DateTime           @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
   proposedBy     User           @relation("ClaimProposer", fields: [proposedById], references: [id], onDelete: Restrict)
   mediator       User?          @relation("ClaimMediator", fields: [mediatorId], references: [id], onDelete: SetNull)
   evidenceFiles  EvidenceFile[]
@@ -465,7 +480,7 @@ model DepositHold {
   createdAt              DateTime                 @default(now())
   updatedAt              DateTime                 @updatedAt
 
-  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
 
   @@index([depositRequestId, status])
   @@index([status])
@@ -482,10 +497,19 @@ model AuditEvent {
   toStatus         DepositStatus?
   metadata         Json?
   createdAt        DateTime       @default(now())
+  // Hash-chain seal, written once by server/compliance/audit-chain.ts. A
+  // database trigger rejects any other UPDATE and every DELETE.
+  sequence         Int?           @unique
+  prevHash         String?
+  contentHash      String?
+  chainHash        String?
+  sealedAt         DateTime?
 
-  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Cascade)
-  actor          User?           @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  // Restrict (not Cascade/SetNull): audit rows are append-only.
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  actor          User?           @relation("AuditActor", fields: [actorId], references: [id], onDelete: Restrict)
 
+  @@index([sealedAt, createdAt])
   @@index([depositRequestId, createdAt])
   @@index([actorId])
   @@index([eventType])

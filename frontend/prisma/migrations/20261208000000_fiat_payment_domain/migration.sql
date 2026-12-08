@@ -191,7 +191,7 @@ CREATE TABLE "Chargeback" (
 CREATE INDEX "KycVerification_expiresAt_idx" ON "KycVerification"("expiresAt");
 
 -- CreateIndex
-CREATE INDEX "EscrowRecord_paymentIntentId_idx" ON "EscrowRecord"("paymentIntentId");
+CREATE UNIQUE INDEX "EscrowRecord_paymentIntentId_key" ON "EscrowRecord"("paymentIntentId");
 
 -- CreateIndex
 CREATE INDEX "FxQuote_sourceCurrency_targetCurrency_expiresAt_idx" ON "FxQuote"("sourceCurrency", "targetCurrency", "expiresAt");
@@ -350,3 +350,18 @@ CREATE TRIGGER "LedgerEntry_immutable_guard"
 BEFORE UPDATE OR DELETE ON "LedgerEntry"
 FOR EACH ROW
 EXECUTE FUNCTION prevent_ledger_entry_mutation();
+
+-- Block TRUNCATE (bypasses row-level guard) and enforce sane amounts/currencies
+CREATE TRIGGER "LedgerEntry_truncate_guard"
+BEFORE TRUNCATE ON "LedgerEntry"
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_ledger_entry_mutation();
+
+ALTER TABLE "PaymentIntent"
+    ADD CONSTRAINT "PaymentIntent_positive_amounts_check" CHECK ("fiatAmount" > 0 AND "usdcAmount" > 0),
+    ADD CONSTRAINT "PaymentIntent_currency_upper_check" CHECK ("currency" = upper("currency"));
+ALTER TABLE "Payout"
+    ADD CONSTRAINT "Payout_positive_amount_check" CHECK ("amount" > 0),
+    ADD CONSTRAINT "Payout_currency_upper_check" CHECK ("currency" = upper("currency"));
+ALTER TABLE "LedgerEntry"
+    ADD CONSTRAINT "LedgerEntry_currency_upper_check" CHECK ("currency" = upper("currency"));
