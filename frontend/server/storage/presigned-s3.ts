@@ -242,7 +242,7 @@ export interface EvidenceConfirmDeps {
 export type EvidenceConfirmResult =
   | { status: 200; evidenceId: string; verifiedAt: Date }
   | {
-      status: 403 | 404 | 422;
+      status: 403 | 404 | 422 | 503;
       error: string;
       reason?: EvidenceVerificationFailureReason;
     };
@@ -269,28 +269,34 @@ export async function confirmEvidenceUpload(
 
   const result = await (deps.verify ?? verifyStoredEvidence)(evidence);
   const now = deps.now?.() ?? new Date();
-  const failureMessage = (reason: EvidenceVerificationFailureReason) =>
-    reason === "STORAGE_ERROR"
-      ? "Stored evidence could not be verified."
-      : "Stored evidence does not match the declared file.";
   if (!result.ok) {
-    // A missing object may still be uploading; a mismatch or storage failure is final.
-    if (result.reason !== "OBJECT_NOT_FOUND") {
-      await db.evidenceFile.update({
+    // A missing object may still be uploading and a storage error is transient:
+    // both leave the row untouched so the uploader can retry. Only a hash or
+    // size mismatch is final.
+    if (result.reason === "OBJECT_NOT_FOUND") {
+      return { status: 422, error: "Stored evidence does not match the declared file.", reason: result.reason };
+    }
+    if (result.reason === "STORAGE_ERROR") {
+      return { status: 503, error: "Stored evidence could not be verified. Try again.", reason: result.reason };
+    }
+    const reason = result.reason;
+    const markFailed = async (tx: EvidenceConfirmStore) => {
+      await tx.evidenceFile.update({
         where: { id: evidence.id },
-        data: { verificationFailedAt: now, verificationFailureReason: result.reason },
+        data: { verificationFailedAt: now, verificationFailureReason: reason },
       });
-      await db.auditEvent.create({
+      await tx.auditEvent.create({
         data: {
           depositRequestId: evidence.depositRequestId,
           actorId: input.actorId,
           actorRole: input.actorRole,
           eventType: "EVIDENCE_VERIFICATION_FAILED",
-          metadata: { evidenceId: evidence.id, stage: evidence.stage, reason: result.reason, declaredSha256: evidence.sha256Hash, actualSha256: result.actualSha256 ?? null },
+          metadata: { evidenceId: evidence.id, stage: evidence.stage, reason, declaredSha256: evidence.sha256Hash, actualSha256: result.actualSha256 ?? null },
         },
       });
-    }
-    return { status: 422, error: failureMessage(result.reason), reason: result.reason };
+    };
+    await (db.$transaction ? db.$transaction(markFailed) : markFailed(db));
+    return { status: 422, error: "Stored evidence does not match the declared file.", reason };
   }
 
   const confirmVerified = async (tx: EvidenceConfirmStore): Promise<EvidenceConfirmResult> => {

@@ -235,7 +235,7 @@ test("confirmEvidenceUpload only lets the uploader confirm", async () => {
   assert.equal((await confirmEvidenceUpload({ evidenceId: "nope", actorId: "guest_1", actorRole: "GUEST" }, { db: store.db })).status, 404);
 });
 
-test("confirmEvidenceUpload records a non-404 storage failure instead of retrying it", async () => {
+test("confirmEvidenceUpload treats a storage failure as retryable and leaves the row untouched", async () => {
   const store = createConfirmStore();
   const result = await confirmEvidenceUpload(
     { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
@@ -243,16 +243,47 @@ test("confirmEvidenceUpload records a non-404 storage failure instead of retryin
   );
 
   assert.deepEqual(result, {
-    status: 422,
-    error: "Stored evidence could not be verified.",
+    status: 503,
+    error: "Stored evidence could not be verified. Try again.",
     reason: "STORAGE_ERROR",
   });
   const row = store.rows.get("ev_1") as EvidenceConfirmRow & { verificationFailureReason?: string };
-  assert.equal(row.verificationFailedAt?.toISOString(), NOW.toISOString());
-  assert.equal(row.verificationFailureReason, "STORAGE_ERROR");
-  assert.equal(store.audits.length, 1);
-  assert.equal(store.audits[0].eventType, "EVIDENCE_VERIFICATION_FAILED");
-  assert.equal((store.audits[0].metadata as Record<string, unknown>).reason, "STORAGE_ERROR");
+  assert.equal(row.verificationFailedAt, null);
+  assert.equal(row.verificationFailureReason, undefined);
+  assert.equal(store.audits.length, 0);
+
+  const retry = await confirmEvidenceUpload(
+    { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+    { db: store.db, verify: async () => ({ ok: true, actualSha256: "a".repeat(64), actualSize: 5 }), now: () => NOW },
+  );
+  assert.equal(retry.status, 200);
+});
+
+test("confirmEvidenceUpload records a failed verification and its audit event atomically", async () => {
+  const store = createConfirmStore();
+  const snapshot = new Map(store.rows);
+  const failingAudit = {
+    ...store.db,
+    auditEvent: { create: async () => { throw new Error("audit write failed"); } },
+    // Minimal rollback: restore rows when the callback throws.
+    $transaction: async <T,>(fn: (tx: typeof store.db) => Promise<T>) => {
+      try {
+        return await fn({ ...store.db, auditEvent: { create: async () => { throw new Error("audit write failed"); } } });
+      } catch (error) {
+        store.rows.clear();
+        for (const [k, v] of snapshot) store.rows.set(k, v);
+        throw error;
+      }
+    },
+  };
+  await assert.rejects(
+    confirmEvidenceUpload(
+      { evidenceId: "ev_1", actorId: "guest_1", actorRole: "GUEST" },
+      { db: failingAudit, verify: async () => ({ ok: false, reason: "HASH_MISMATCH", actualSha256: "b".repeat(64), actualSize: 5 }), now: () => NOW },
+    ),
+    /audit write failed/,
+  );
+  assert.equal(store.rows.get("ev_1")?.verificationFailedAt, null);
 });
 
 test("confirmEvidenceUpload is idempotent for concurrent confirmations", async () => {
