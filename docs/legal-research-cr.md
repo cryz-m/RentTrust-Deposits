@@ -1,5 +1,7 @@
 # RentTrust Deposits — Memo legal consolidado (Costa Rica)
 
+> **Nota sobre rutas (a la fecha de corte, 2026-12-06):** este memo cita `docs/escrow-roles.md`, `docs/payment-rails.md` y `docs/legal-compliance-cr.md`, que eran las rutas vigentes al redactarlo. Esos documentos se movieron y hoy están en [`docs/architecture/escrow-roles.md`](architecture/escrow-roles.md), [`docs/payments/payment-rails.md`](payments/payment-rails.md) y [`docs/legal/legal-compliance-cr.md`](legal/legal-compliance-cr.md). Las citas del memo se conservan sin cambios porque describen el texto de esos documentos en la fecha del memo.
+
 **Documento de investigación para revisión de abogado costarricense**
 
 ## 1. Portada
