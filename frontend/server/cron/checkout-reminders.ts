@@ -1,5 +1,4 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { isProductionEnvironment } from "../compliance/screening.ts";
 import type { SendNotificationResult } from "../notifications/service.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { logStructured } from "../observability/logger.ts";
@@ -28,7 +27,6 @@ export interface CheckoutReminderDeps {
 export async function sendCheckoutReviewReminders({ now = new Date(), limit = 50 }: { now?: Date; limit?: number } = {}, deps?: CheckoutReminderDeps) {
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<CheckoutReminderDeps["db"]>);
   const notify = deps?.notify ?? sendTransactionalNotification;
-  const env = deps?.env ?? process.env;
   const due = await db.depositRequest.findMany({
     where: { status: { in: REVIEWABLE }, checkoutAt: { lte: now }, reviewDeadlineAt: { gt: now }, auditEvents: { none: { eventType: REMINDER_EVENT } } },
     include: { host: true, property: true },
@@ -48,9 +46,9 @@ export async function sendCheckoutReviewReminders({ now = new Date(), limit = 50
       });
       continue;
     }
-    const delivered =
-      result.status === "SENT" || (result.status === "SIMULATED" && !isProductionEnvironment(env));
-    if (!delivered) {
+    // Only a real SENT is audited as sent. A SIMULATED send reached nobody, so
+    // the deposit stays eligible and is reminded once a real provider is configured.
+    if (result.status !== "SENT") {
       logStructured("warn", "cron_checkout_reminder_failed", {
         depositId: deposit.id,
         reason: result.status,

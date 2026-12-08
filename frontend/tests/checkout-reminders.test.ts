@@ -103,30 +103,17 @@ test("checkout reminders leave FAILED deliveries unaudited so the next run retri
   assert.equal(audits.length, 1);
 });
 
-test("checkout reminders treat SIMULATED as sent only outside production", async () => {
-  const audits: Array<Record<string, unknown>> = [];
-  const calls: string[] = [];
-  const deps: CheckoutReminderDeps = {
-    db: recordingDb(audits, calls),
-    env: { NODE_ENV: "test" },
-    notify: async () => delivery("SIMULATED"),
-  };
-  assert.deepEqual(await sendCheckoutReviewReminders({ now: NOW }, deps), {
-    remindedIds: ["dep_1"],
-  });
-  assert.equal(audits[0].metadata && (audits[0].metadata as Record<string, unknown>).status, "SIMULATED");
-
-  const productionAudits: Array<Record<string, unknown>> = [];
-  const productionCalls: string[] = [];
-  const productionDeps: CheckoutReminderDeps = {
-    db: recordingDb(productionAudits, productionCalls),
-    env: { NODE_ENV: "production" },
-    notify: async () => delivery("SIMULATED"),
-  };
-  assert.deepEqual(await sendCheckoutReviewReminders({ now: NOW }, productionDeps), {
-    remindedIds: [],
-  });
-  assert.equal(productionAudits.length, 0);
+test("checkout reminders never audit a SIMULATED send, so the deposit is retried once a real provider sends", async () => {
+  for (const env of [{ NODE_ENV: "test" }, { NODE_ENV: "production" }]) {
+    const audits: Array<Record<string, unknown>> = [];
+    const deps: CheckoutReminderDeps = {
+      db: recordingDb(audits, []),
+      env,
+      notify: async () => delivery("SIMULATED"),
+    };
+    assert.deepEqual(await sendCheckoutReviewReminders({ now: NOW }, deps), { remindedIds: [] });
+    assert.equal(audits.length, 0, `no CHECKOUT_REVIEW_REMINDER_SENT for ${env.NODE_ENV}`);
+  }
 });
 
 test("checkout reminders do not audit a thrown notification and retry on the next run", async () => {
