@@ -52,7 +52,7 @@ Instead of putting the guest's deposit into RentTrust's own bank account, the mo
 - **Why this matters:**
   - Because key #4 can sign on behalf of both the guest and the host, **holding all 4 keys together gives the platform huge power over the entire money flow**.
   - **Keys #1 and #2 together are enough to redirect a deposit:** #1 opens a dispute and #2 sends the money to any address, with no signature from the guest or the host.
-  - **How we protect them:** Store all 4 in a proper secret manager, never use shared developer copies in production, maintain a key-rotation plan, and write an audit log every time a key is used.
+  - **How they must be protected (decided in ADR 0001, D2; not implemented yet):** Store all 4 in a proper secret manager, never use shared developer copies in production, maintain a key-rotation plan, and write an audit log every time a key is used. The decision is made. Secret storage, rotation and the audit log are still pending (see Part 4).
   - Key #4 only stops being a "master user-signing key" once we move signing to the user (see Question 3 below).
 
 ---
@@ -155,7 +155,7 @@ In [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 
 ### Already Decided (Accepted)
 - [x] **Use Trustless Work** for escrows instead of building a custom Soroban contract (ADR 0001, D1).
-- [x] **Document and strictly protect all 4 platform keys** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2).
+- [x] **Document the 4 platform keys and decide how they must be protected** (Release signer, Dispute resolver, Sponsor, Wallet app secret) (ADR 0001, D2). This records the decision only. The protection itself is not implemented yet (see pending list).
 - [x] **Never call RentTrust "non-custodial"** in UI, marketing, or docs while server-side signing is active (ADR 0001, D3a).
 - [x] **Block funding unless legal terms are accepted** (`TERMS_ACCEPTED` audit log) and include Costa Rica fiscal receipt reminders (`Factura Electrónica`) in settlement emails.
 
@@ -164,6 +164,7 @@ In [psav-regulatory-analysis.md](../legal/psav-regulatory-analysis.md#7-question
 - [ ] **Decide Mainnet wallet signing model** (Option B — Privy user-authorized signing — is recommended; spike it on Testnet).
 - [ ] **Verify SUGEF registration** of every payment anchor and card provider (SINPE, MoonPay, Ramp, etc.) before going live.
 - [ ] **Build KYC/AML controls** aligned with Acuerdo SUGEF 13-19 v7 (habitual-client KYC for hosts, US\$1,000/month occasional-client aggregation for guests, Travel Rule traceability, 5-year AML retention alignment, and a hard funding block without KYC).
+- [ ] **Implement protection for all 4 platform keys:** secret storage, rotation plan and an audit log of every key use (ADR 0001, D2 and consequence 3).
 - [ ] **Write an ADR on freezing / AML holds** for funds locked in on-chain escrows.
 - [ ] **Publish final Spanish legal terms** at `/legal/terms` (Ley 7472 consumer protection, Ley 8968 PRODHAB privacy, Ley 7527 short-term tourist exclusion).
 
