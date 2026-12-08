@@ -6,8 +6,8 @@
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const { assertProductionReadiness, ProductionConfigError } =
-    await import("./server/config/runtime-config");
-  const { logStructured } = await import("./server/observability/logger");
+    await import("./server/config/runtime-config.ts");
+  const { logStructured } = await import("./server/observability/logger.ts");
   try {
     const trustline = await assertProductionReadiness();
     if (trustline && !trustline.ok) {
