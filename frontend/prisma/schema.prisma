@@ -128,6 +128,52 @@ enum KycSource {
   LEGACY_NOTES_BACKFILL
 }
 
+enum PaymentIntentStatus {
+  CREATED
+  PENDING
+  PROCESSING
+  CONFIRMED
+  FAILED
+  EXPIRED
+  REFUNDED
+}
+
+enum PayoutStatus {
+  CREATED
+  PENDING
+  PROCESSING
+  PAID
+  FAILED
+  RETURNED
+}
+
+enum BeneficiaryType {
+  BANK
+  SINPE
+}
+
+enum WebhookEventStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  FAILED
+}
+
+enum ChargebackStatus {
+  OPEN
+  EVIDENCE_SUBMITTED
+  WON
+  LOST
+  REVERSED
+}
+
+enum ReconciliationStatus {
+  RUNNING
+  MATCHED
+  MISMATCHED
+  FAILED
+}
+
 model User {
   id               String    @id @default(cuid())
   email            String    @unique
@@ -154,6 +200,8 @@ model User {
   kycCustomer       Customer?         @relation("UserKycCustomer")
   kycSubmissions    KycVerification[] @relation("KycSubmitter")
   kycReviews        KycVerification[] @relation("KycReviewer")
+  paymentIntents    PaymentIntent[]
+  beneficiaries     Beneficiary[]
 
   @@index([role])
 }
@@ -294,6 +342,9 @@ model DepositRequest {
   stayRequest      StayRequest?
   holds            DepositHold[]
   kycVerifications KycVerification[]
+  paymentIntents   PaymentIntent[]
+  payouts          Payout[]
+  ledgerEntries    LedgerEntry[]
 
   @@index([status])
   @@index([checkoutAt])
@@ -330,12 +381,14 @@ model EscrowRecord {
   deployTxHash           String?
   fundTxHash             String?
   releaseTxHash          String?
+  paymentIntentId        String?       @unique
   fundedAt               DateTime?
   resolvedAt             DateTime?
   createdAt              DateTime      @default(now())
   updatedAt              DateTime      @updatedAt
 
   depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  paymentIntent  PaymentIntent? @relation(fields: [paymentIntentId], references: [id], onDelete: SetNull)
 
   @@index([network])
 }
@@ -492,6 +545,10 @@ model KycVerification {
   depositRequestId String?
   status           KycStatus @default(PENDING)
   source           KycSource @default(SELF_SERVICE)
+  tier             Int       @default(0)
+  provider         String?
+  checksJson       Json?
+  expiresAt        DateTime?
   submittedById    String?
   reviewedById     String?
   reviewedAt       DateTime?
@@ -507,4 +564,206 @@ model KycVerification {
   @@index([customerId, createdAt])
   @@index([depositRequestId])
   @@index([status])
+  @@index([expiresAt])
+}
+
+model FxQuote {
+  id             String   @id @default(cuid())
+  sourceCurrency String
+  targetCurrency String
+  rate           Decimal  @db.Decimal(18, 8)
+  spreadBps      Int      @default(0)
+  provider       String
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  paymentIntents PaymentIntent[]
+
+  @@index([sourceCurrency, targetCurrency, expiresAt])
+  @@index([provider])
+  @@index([expiresAt])
+}
+
+model PaymentIntent {
+  id               String              @id @default(cuid())
+  depositRequestId String
+  userId           String
+  provider         String
+  method           String
+  fiatCurrency     String
+  fiatAmount       Decimal             @db.Decimal(18, 6)
+  usdcAmount       Decimal             @db.Decimal(18, 6)
+  fxQuoteId        String?
+  feePolicy        String
+  status           PaymentIntentStatus @default(CREATED)
+  providerIntentId String?             @unique
+  idempotencyKey   String              @unique
+  expiresAt        DateTime
+  confirmedAt      DateTime?
+  failureReason    String?
+  metadata         Json?
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  depositRequest DepositRequest   @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  user           User             @relation(fields: [userId], references: [id], onDelete: Restrict)
+  fxQuote        FxQuote?         @relation(fields: [fxQuoteId], references: [id], onDelete: SetNull)
+  attempts       PaymentAttempt[]
+  chargebacks    Chargeback[]
+  escrowRecords  EscrowRecord[]
+  ledgerEntries  LedgerEntry[]
+
+  @@index([depositRequestId, status])
+  @@index([userId, createdAt])
+  @@index([status, expiresAt])
+  @@index([fxQuoteId])
+  @@index([provider, status])
+}
+
+model PaymentAttempt {
+  id              String   @id @default(cuid())
+  paymentIntentId String
+  providerEvent   String
+  providerStatus  String
+  rawPayload      Json
+  errorMessage    String?
+  createdAt       DateTime @default(now())
+
+  paymentIntent PaymentIntent @relation(fields: [paymentIntentId], references: [id], onDelete: Cascade)
+
+  @@index([paymentIntentId, createdAt])
+  @@index([providerStatus])
+}
+
+model Beneficiary {
+  id                   String          @id @default(cuid())
+  userId               String
+  type                 BeneficiaryType
+  holderName           String
+  countryCode          String          @default("CR")
+  currency             String
+  encryptedAccountData String
+  accountMask          String
+  kycStatus            KycStatus       @default(PENDING)
+  isActive             Boolean         @default(true)
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  payouts Payout[]
+
+  @@index([userId, isActive])
+  @@index([kycStatus])
+  @@index([type])
+}
+
+model Payout {
+  id               String       @id @default(cuid())
+  depositRequestId String
+  beneficiaryId    String
+  amount           Decimal      @db.Decimal(18, 6)
+  currency         String
+  method           String
+  status           PayoutStatus @default(CREATED)
+  provider         String
+  providerPayoutId String?      @unique
+  idempotencyKey   String       @unique
+  txHash           String?
+  retries          Int          @default(0)
+  failureReason    String?
+  paidAt           DateTime?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  depositRequest DepositRequest @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  beneficiary    Beneficiary    @relation(fields: [beneficiaryId], references: [id], onDelete: Restrict)
+  ledgerEntries  LedgerEntry[]
+
+  @@index([depositRequestId, status])
+  @@index([beneficiaryId])
+  @@index([status, createdAt])
+  @@index([provider, status])
+}
+
+model WebhookEvent {
+  id                String             @id @default(cuid())
+  provider          String
+  eventId           String
+  eventType         String
+  payload           Json
+  signatureVerified Boolean            @default(false)
+  status            WebhookEventStatus @default(RECEIVED)
+  errorMessage      String?
+  processedAt       DateTime?
+  createdAt         DateTime           @default(now())
+
+  @@unique([provider, eventId])
+  @@index([status, createdAt])
+  @@index([provider, eventType])
+}
+
+/// Immutable append-only double-entry ledger enforced by PostgreSQL trigger.
+model LedgerEntry {
+  id               String   @id @default(cuid())
+  transactionId    String
+  account          String
+  debit            Decimal  @db.Decimal(18, 6)
+  credit           Decimal  @db.Decimal(18, 6)
+  currency         String
+  depositRequestId String?
+  paymentIntentId  String?
+  payoutId         String?
+  referenceType    String?
+  referenceId      String?
+  description      String?
+  createdAt        DateTime @default(now())
+
+  depositRequest DepositRequest? @relation(fields: [depositRequestId], references: [id], onDelete: Restrict)
+  paymentIntent  PaymentIntent?  @relation(fields: [paymentIntentId], references: [id], onDelete: Restrict)
+  payout         Payout?         @relation(fields: [payoutId], references: [id], onDelete: Restrict)
+
+  @@index([transactionId])
+  @@index([account, currency, createdAt])
+  @@index([depositRequestId])
+  @@index([paymentIntentId])
+  @@index([payoutId])
+  @@index([referenceType, referenceId])
+  @@index([createdAt])
+}
+
+model ReconciliationRun {
+  id             String               @id @default(cuid())
+  periodStart    DateTime
+  periodEnd      DateTime
+  provider       String
+  status         ReconciliationStatus @default(RUNNING)
+  expectedCount  Int                  @default(0)
+  matchedCount   Int                  @default(0)
+  mismatchCount  Int                  @default(0)
+  totalsJson     Json
+  mismatchesJson Json?
+  completedAt    DateTime?
+  createdAt      DateTime             @default(now())
+
+  @@index([provider, periodStart, periodEnd])
+  @@index([status, createdAt])
+}
+
+model Chargeback {
+  id              String           @id @default(cuid())
+  paymentIntentId String
+  amount          Decimal          @db.Decimal(18, 6)
+  currency        String
+  status          ChargebackStatus @default(OPEN)
+  reason          String?
+  deadlineAt      DateTime?
+  evidenceJson    Json?
+  resolvedAt      DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  paymentIntent PaymentIntent @relation(fields: [paymentIntentId], references: [id], onDelete: Restrict)
+
+  @@index([paymentIntentId])
+  @@index([status, deadlineAt])
 }
