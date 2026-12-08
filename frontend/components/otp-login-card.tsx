@@ -145,6 +145,7 @@ export function OtpLoginCard({
               type="email"
               required
               autoComplete="email"
+              aria-invalid={error ? true : undefined}
               aria-describedby={error ? "login-error" : undefined}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -194,6 +195,7 @@ export function OtpLoginCard({
             pattern="[0-9]{6}"
             maxLength={6}
             required
+            aria-invalid={error ? true : undefined}
             aria-describedby={error ? "login-error otp-instructions" : "otp-instructions"}
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}

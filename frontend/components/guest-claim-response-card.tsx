@@ -162,10 +162,12 @@ export function GuestClaimResponseCard({
             placeholder="Cuéntanos brevemente tu descargo..."
             className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
           />
-          <label className="flex min-h-[44px] cursor-pointer items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-within:ring-2 focus-within:ring-emerald-700 focus-within:ring-offset-2">
+          <label className="flex min-h-[44px] cursor-pointer items-center focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-slate-900 justify-center rounded-xl border border-dashed border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-within:ring-2 focus-within:ring-emerald-700 focus-within:ring-offset-2">
+            <span role="status">
             {uploading
               ? "Subiendo foto..."
               : `Adjuntar foto de respaldo (opcional · ${evidenceIds.length})`}
+            </span>
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp"
