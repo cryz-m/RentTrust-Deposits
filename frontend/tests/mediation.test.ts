@@ -12,7 +12,7 @@ function createHarness(assignedMediatorId: string | null = "m_1") {
   const payouts: Array<{ amountUsd: number; destinationPublicKey: string }> = [];
   const transitions: Array<{ toStatus: string; eventType?: string }> = [];
   const deps: MediationDeps = {
-    db: { depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit }, escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) }, claimDispute: { update: async ({ data }) => Object.assign(claim, data) }, depositHold: { findMany: async () => [] }, auditEvent: { create: async ({ data }) => data } },
+    db: { depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) }, escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) }, claimDispute: { update: async ({ data }) => Object.assign(claim, data) }, depositHold: { findMany: async () => [] }, auditEvent: { create: async ({ data }) => data } },
     ...tw.deps,
     paymentRail: { initiatePayout: async (input) => { payouts.push({ amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey }); return { payoutId: `pay_${payouts.length}`, depositRequestId: "dep_1", status: "COMPLETED", mode: "simulated", method: "SINPE", amountUsd: input.amountUsd, destinationPublicKey: input.destinationPublicKey, settlementReference: "ref" }; } },
     transitionStatus: async (input) => { transitions.push({ toStatus: input.toStatus, eventType: input.eventType }); return { ...deposit, status: input.toStatus }; },

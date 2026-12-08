@@ -10,6 +10,7 @@ import {
 import { resolveNotificationLocale, sendTransactionalNotification } from "../notifications/service.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { escrowOperationStore, withEscrowOperation, type EscrowOperationDeps, type EscrowOperationStore } from "./escrow-operation.ts";
 import { resolveEscrowSplit } from "./escrow-split.ts";
 import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -18,7 +19,7 @@ export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null; /** Preferred language, when the user record carries one; defaults to Spanish. */ locale?: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
-type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
+type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationSteps?: string | null; escrowOperationToken?: string | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
   depositRequestId: string; actorId: string; actorEmail?: string | null; actorRole: EscrowActorRole;
@@ -27,7 +28,10 @@ export interface RespondToClaimInput {
 
 export interface ClaimResponseDeps extends EscrowTxDeps {
   db?: ReleaseGuardStore & {
-    depositRequest: { findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null> };
+    depositRequest: {
+      findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null>;
+      updateMany?: EscrowOperationStore["depositRequest"]["updateMany"];
+    };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
     evidenceFile: { updateMany(args: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt: { not: null } }; data: { claimDisputeId: string } }): Promise<{ count: number }> };
@@ -37,6 +41,7 @@ export interface ClaimResponseDeps extends EscrowTxDeps {
   notify?: typeof sendTransactionalNotification;
   listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
   isComplianceKillSwitchEnabled?: () => boolean;
+  escrowOperation?: EscrowOperationDeps;
 }
 
 /** The guest has this long to accept or dispute a claim before it escalates to mediation. */
@@ -137,58 +142,79 @@ export async function respondToPartialClaim(
     const depositGross = Number(deposit.amount);
     const resolvedHostAmount = Number(claim.claimedAmount);
     const resolvedGuestAmount = Number((depositGross - resolvedHostAmount).toFixed(6));
-    const split = await resolveEscrowSplit({
-      depositId: deposit.id, contractId: escrow.contractId, depositGross, hostGross: resolvedHostAmount,
-      host: deposit.host, guest, alreadyDisputed: false, opener: guest,
-    }, tx);
-    // Build the fiscal document and every outbound payload from the settled figures before
-    // any payout, DB write or email side effect. Fees and nets share the settled basis.
-    const receipt = buildFiscalReceiptBreakdown({
-      depositAmount: depositGross, retainedAmount: resolvedHostAmount, currency: deposit.currency,
-      platformFeePercent: tx.trustlessWork.platformFeePercent,
-      settledBalance: split.settledBalance,
-      settledNet: { retained: split.hostNet, refunded: split.guestNet },
-    });
-    const receiptMetadata = buildReceiptAuditMetadata(receipt, tx.trustlessWork.platformFeePercent);
-    const settlementMetadata = {
-      claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash,
-      releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet,
-      guestNet: split.guestNet, feesWithheld: split.feesWithheld, settledBalance: split.settledBalance,
-    };
-    const hostNotification = {
-      to: deposit.host.email, template: "CLAIM_ACCEPTED_BY_GUEST" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(deposit.host.locale),
-      data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, receipt: receipt.summaryText },
-    };
-    const guestNotification = {
-      to: guest.email, template: "CLAIM_ACCEPTED_RECEIPT" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(guest.locale),
-      data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestNet, receipt: receipt.summaryText },
-    };
-    const payoutInput = split.guestNet > 0
-      ? { depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }
-      : null;
-    // Durable receipt-pending record: if a later write fails after the on-chain resolve,
-    // the settled figures and fiscal inputs survive for manual recovery.
-    try {
-      await db.auditEvent.create({
-        data: {
-          depositRequestId: deposit.id, actorId, actorRole, eventType: CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING,
-          metadata: { ...settlementMetadata, receipt: receiptMetadata },
-        },
-      });
-    } catch (error) {
-      // The on-chain resolve already happened: payout and DB writes must still run. The
-      // settled figures are also persisted by the transition audit below.
-      console.error(JSON.stringify({ event: "CLAIM_RECEIPT_PENDING_AUDIT_FAILED", depositRequestId: deposit.id, contractId: escrow.contractId, releaseTxHash: split.resolveTxHash, error: error instanceof Error ? error.message : String(error) }));
-    }
-    const payout = payoutInput ? await rail.initiatePayout(payoutInput) : null;
-    // Transition before the escrow/claim writes: its audit row is the durable receipt, so a
-    // later failure cannot erase the fiscal record of an already-settled on-chain split.
-    const updatedDeposit = await transitionStatus({
-      depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
-      metadata: { ...settlementMetadata, payoutId: payout?.payoutId ?? null, receipt: receiptMetadata },
-    });
-    const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
-    const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
+    // One fund-moving operation per deposit at a time; fiscal receipt prep, payout,
+    // and DB writes happen inside the claim while email delivery happens after release.
+    const {
+      split,
+      hostNotification,
+      guestNotification,
+      payout,
+      updatedEscrow,
+      updatedClaim,
+      updatedDeposit,
+    } = await withEscrowOperation(
+      escrowOperationStore(db.depositRequest),
+      { deposit, operation: "claimAccept", allowedStatuses: ["CLAIM_PROPOSED"] },
+      deps?.escrowOperation,
+      async (onSigned, onSubmit, landedSteps) => {
+        const split = await resolveEscrowSplit({
+          depositId: deposit.id, contractId: escrow.contractId, depositGross, hostGross: resolvedHostAmount,
+          host: deposit.host, guest, alreadyDisputed: false, opener: guest, onSigned, onSubmit, landedSteps,
+        }, tx);
+        // Build the fiscal document and every outbound payload from the settled figures before
+        // any payout, DB write or email side effect. Fees and nets share the settled basis.
+        const receipt = buildFiscalReceiptBreakdown({
+          depositAmount: depositGross, retainedAmount: resolvedHostAmount, currency: deposit.currency,
+          platformFeePercent: tx.trustlessWork.platformFeePercent,
+          settledBalance: split.settledBalance,
+          settledNet: { retained: split.hostNet, refunded: split.guestNet },
+        });
+        const receiptMetadata = buildReceiptAuditMetadata(receipt, tx.trustlessWork.platformFeePercent);
+        const settlementMetadata = {
+          claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash,
+          releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet,
+          guestNet: split.guestNet, feesWithheld: split.feesWithheld, settledBalance: split.settledBalance,
+        };
+        const hostNotification = {
+          to: deposit.host.email, template: "CLAIM_ACCEPTED_BY_GUEST" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(deposit.host.locale),
+          data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, hostAmount: split.hostNet, receipt: receipt.summaryText },
+        };
+        const guestTo = guest.email || deposit.guestEmail;
+        const guestNotification = guestTo
+          ? {
+              to: guestTo, template: "CLAIM_ACCEPTED_RECEIPT" as const, depositRequestId: deposit.id, locale: resolveNotificationLocale(guest.locale),
+              data: { depositSlug: deposit.publicSlug, currency: deposit.currency, claimedAmount: resolvedHostAmount, amount: split.guestNet, receipt: receipt.summaryText },
+            }
+          : null;
+        const payoutInput = split.guestNet > 0
+          ? { depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guestTo || guest.id }
+          : null;
+        // Durable receipt-pending record: if a later write fails after the on-chain resolve,
+        // the settled figures and fiscal inputs survive for manual recovery.
+        try {
+          await db.auditEvent.create({
+            data: {
+              depositRequestId: deposit.id, actorId, actorRole, eventType: CLAIM_RECEIPT_AUDIT_EVENTS.RECEIPT_PENDING,
+              metadata: { ...settlementMetadata, receipt: receiptMetadata },
+            },
+          });
+        } catch (error) {
+          // The on-chain resolve already happened: payout and DB writes must still run. The
+          // settled figures are also persisted by the transition audit below.
+          console.error(JSON.stringify({ event: "CLAIM_RECEIPT_PENDING_AUDIT_FAILED", depositRequestId: deposit.id, contractId: escrow.contractId, releaseTxHash: split.resolveTxHash, error: error instanceof Error ? error.message : String(error) }));
+        }
+        const payout = payoutInput ? await rail.initiatePayout(payoutInput) : null;
+        // Transition before the escrow/claim writes: its audit row is the durable receipt, so a
+        // later failure cannot erase the fiscal record of an already-settled on-chain split.
+        const updatedDeposit = await transitionStatus({
+          depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
+          metadata: { ...settlementMetadata, payoutId: payout?.payoutId ?? null, receipt: receiptMetadata },
+        });
+        const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
+        const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
+        return { split, hostNotification, guestNotification, payout, updatedEscrow, updatedClaim, updatedDeposit };
+      },
+    );
     const recordOutcome = async (eventType: string, template: string, result: NotificationResultLike | null) => {
       try {
         await db.auditEvent.create({
@@ -210,7 +236,7 @@ export async function respondToPartialClaim(
         // error the guest would retry.
       }
     };
-    const deliver = async (input: typeof hostNotification | typeof guestNotification): Promise<NotificationResultLike> => {
+    const deliver = async (input: typeof hostNotification | NonNullable<typeof guestNotification>): Promise<NotificationResultLike> => {
       try {
         return await notify(input);
       } catch (error) {
@@ -220,7 +246,9 @@ export async function respondToPartialClaim(
     // The host email stays fire-and-forget so it cannot delay the response, but its outcome
     // is audited the same way as the guest receipt.
     void deliver(hostNotification).then((result) => recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.HOST_NOTIFICATION, "CLAIM_ACCEPTED_BY_GUEST", result));
-    await recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION, "CLAIM_ACCEPTED_RECEIPT", await deliver(guestNotification));
+    if (guestNotification) {
+      await recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION, "CLAIM_ACCEPTED_RECEIPT", await deliver(guestNotification));
+    }
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 
@@ -229,30 +257,47 @@ export async function respondToPartialClaim(
   if (!canTransitionDepositStatus(deposit.status, "DISPUTE_OPEN")) throw new EscrowServiceError(`Cannot open dispute in status ${deposit.status}.`, 409);
 
   const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
-  if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, data: { claimDisputeId: claim.id } });
   const tx = resolveEscrowTxDeps(deps);
-  const disputeTxHash = await openEscrowDispute({ depositId: deposit.id, contractId: escrow.contractId, opener: guest }, tx);
-  const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED", guestRespondedAt: now, guestResponseNote: trimmedNote } });
-  const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", actorId, actorRole, eventType: "CLAIM_DISPUTED_BY_GUEST", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, evidenceFileIds: ids, txHash: disputeTxHash } });
+  // One claim for every dispute opener: a guest response and the escalation cron cannot both submit
+  // `startDispute`, and a retry after a crash consults Horizon via the recorded hash instead.
+  const { updatedClaim, updatedDeposit } = await withEscrowOperation(
+    escrowOperationStore(db.depositRequest),
+    { deposit, operation: "dispute", allowedStatuses: ["CLAIM_PROPOSED"] },
+    deps?.escrowOperation,
+    async (onSigned, onSubmit) => {
+      if (ids.length > 0) await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id, verifiedAt: { not: null } }, data: { claimDisputeId: claim.id } });
+      const disputeTxHash = await openEscrowDispute({ depositId: deposit.id, contractId: escrow.contractId, opener: guest }, tx, onSigned, onSubmit);
+      const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED", guestRespondedAt: now, guestResponseNote: trimmedNote } });
+      const updatedDeposit = await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", actorId, actorRole, eventType: "CLAIM_DISPUTED_BY_GUEST", metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, evidenceFileIds: ids, txHash: disputeTxHash } });
+      return { updatedClaim, updatedDeposit };
+    },
+  );
   notifyHost("CLAIM_DISPUTED_BY_GUEST", { claimedAmount: Number(claim.claimedAmount), reason: trimmedNote });
   return { deposit: updatedDeposit, claim: updatedClaim };
 }
 
-async function openEscrowDispute(input: { depositId: string; contractId: string; opener: Party }, tx: ResolvedEscrowTxDeps): Promise<string> {
+async function openEscrowDispute(
+  input: { depositId: string; contractId: string; opener: Party },
+  tx: ResolvedEscrowTxDeps,
+  onSigned?: (txHash: string) => Promise<void>,
+  onSubmit?: () => Promise<void>,
+): Promise<string> {
   const signer = await tx.ensureWallet(input.opener.id, input.opener.email);
   const unsigned = await tx.trustlessWork.startDispute({ depositId: input.depositId, contractId: input.contractId, signer });
-  return (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: unsigned, signer: { kind: "user", userId: input.opener.id } }, tx)).txHash;
+  return (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: unsigned, signer: { kind: "user", userId: input.opener.id }, onSigned, onSubmit }, tx)).txHash;
 }
 
 export interface EscalateClaimsDeps extends EscrowTxDeps {
   db?: {
     depositRequest: {
       findMany(args: { where: { status: "CLAIM_PROPOSED"; reviewDeadlineAt: { lte: Date } }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } }; take: number }): Promise<DepositData[]>;
+      updateMany?: EscrowOperationStore["depositRequest"]["updateMany"];
     };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
   };
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
   notify?: typeof sendTransactionalNotification;
+  escrowOperation?: EscrowOperationDeps;
 }
 
 /**
@@ -275,9 +320,18 @@ export async function escalateExpiredClaims({ now = new Date(), limit = 50 }: { 
     const claim = deposit.claimsDisputes[0];
     if (!claim || claim.status !== "PROPOSED" || !deposit.escrowRecord) continue;
     try {
-      const txHash = await openEscrowDispute({ depositId: deposit.id, contractId: deposit.escrowRecord.contractId, opener: deposit.host }, tx);
-      await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED" } });
-      await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", eventType: "CLAIM_ESCALATED_NO_RESPONSE", metadata: { claimDisputeId: claim.id, contractId: deposit.escrowRecord.contractId, txHash } });
+      // The escalation cron races with a guest response; both take the same `dispute` claim, so a
+      // lost race becomes a recorded error (409) instead of a second `startDispute`.
+      await withEscrowOperation(
+        escrowOperationStore(db.depositRequest),
+        { deposit, operation: "dispute", allowedStatuses: ["CLAIM_PROPOSED"] },
+        deps?.escrowOperation,
+        async (onSigned, onSubmit) => {
+          const txHash = await openEscrowDispute({ depositId: deposit.id, contractId: deposit.escrowRecord!.contractId, opener: deposit.host }, tx, onSigned, onSubmit);
+          await db.claimDispute.update({ where: { id: claim.id }, data: { status: "DISPUTED" } });
+          await transitionStatus({ depositRequestId: deposit.id, toStatus: "DISPUTE_OPEN", eventType: "CLAIM_ESCALATED_NO_RESPONSE", metadata: { claimDisputeId: claim.id, contractId: deposit.escrowRecord!.contractId, txHash } });
+        },
+      );
       for (const to of [deposit.host.email, deposit.guest?.email ?? deposit.guestEmail]) {
         void notify({ to, template: "CLAIM_ESCALATED", depositRequestId: deposit.id, data: { depositSlug: deposit.publicSlug, claimedAmount: Number(claim.claimedAmount), currency: deposit.currency } }).catch(() => {});
       }

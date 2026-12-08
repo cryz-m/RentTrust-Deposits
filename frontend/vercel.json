@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/audit-chain",
       "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/cron/escrow-reconciliation",
+      "schedule": "0 * * * *"
     }
   ]
 }
