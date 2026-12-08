@@ -1,17 +1,36 @@
 # Trustless Work Escrow Role Mapping
 
-RentTrust uses Trustless Work v1 single-release escrows on Stellar. Roles are locked once the escrow is funded. This does not limit where a disputed deposit goes: the platform's release signer can open a dispute and its dispute resolver can send the balance to any address (see [what the escrow contract allows](decisions/0001-custody-escrow-and-regulatory-classification.md#what-the-escrow-contract-allows)). Host and guest wallets are Privy server wallets that the backend signs for (see [ADR 0001](decisions/0001-custody-escrow-and-regulatory-classification.md)), so the app does not describe itself as non-custodial.
+RentTrust uses Trustless Work v1 single-release escrows on Stellar. Roles are locked once the escrow is funded. This does not limit where a disputed deposit goes: the platform's release signer can open a dispute and its dispute resolver can send the balance to any address (see [what the escrow contract allows](decisions/0001-custody-escrow-and-regulatory-classification.md#what-the-escrow-contract-allows)).
 
-| Trustless Work role | Held by | Key source | Signs |
-| --- | --- | --- | --- |
-| `approver` | Host | Host embedded wallet | `approveMilestone` on a clean checkout |
-| `serviceProvider` | Guest | Guest embedded wallet | — (identifies the guest) |
-| `receiver` | Guest | Guest embedded wallet | — (receives the release) |
-| `releaseSigner` | Platform | `TRUSTLESS_WORK_RELEASE_SIGNER_SECRET` | `releaseFunds` after the host approves or the review window expires |
-| `disputeResolver` | Platform (mediator) | `TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET` | `resolveDispute` with the final split |
-| `platformAddress` | Platform | `TRUSTLESS_WORK_PLATFORM_ADDRESS` | — (receives the platform fee, needs a USDC trustline) |
+In Testnet/dev, wallets may use deterministic dev keys (`DeterministicTestnetWalletProvider`) or Privy server wallets for pilot compatibility. In **production (`NODE_ENV=production`) and Mainnet (`NEXT_PUBLIC_STELLAR_NETWORK=MAINNET`)**, the runtime fails closed:
+- `EMBEDDED_WALLET_PROVIDER=privy` with valid credentials is strictly required (deterministic fallback is disabled).
+- `USER_WALLET_SIGNING_MODE` defaults to `"user-controlled"`, rejecting server-side `signUserTransactionXdr` calls unless explicit per-transaction `userSignatureAuthorization` is supplied or `USER_WALLET_SIGNING_MODE=server-custodial-psav` is explicitly opted in.
+- `validatePlatformRoleSeparation()` / `assertDistinctPlatformRoles()` enforces that `releaseSigner` and `disputeResolver` resolve to distinct Stellar public keys in every environment, and in production/Mainnet also requires `TRUSTLESS_WORK_PLATFORM_ADDRESS` to be explicitly configured and distinct from `disputeResolver`.
+
+## Role → Key → Signing Authority → Separation Control
+
+| Role | Held by | Key source | Signing authority (can sign / execute) | Separation & fail-closed control |
+| --- | --- | --- | --- | --- |
+| `approver` | Host | Host embedded wallet (Privy `walletId`; dev deterministic outside prod/Mainnet) | `deployEscrow`, `approveMilestone`, `startDispute` | Production/Mainnet enforces Privy provider + `userSignatureAuthorization` unless `USER_WALLET_SIGNING_MODE=server-custodial-psav`; never shares platform role keys |
+| `serviceProvider` | Guest | Guest embedded wallet (Privy `walletId`; dev deterministic outside prod/Mainnet) | `fundEscrow`, `changeMilestoneStatus`, `startDispute` | Same user-wallet fail-closed policy as `approver`; identifies guest party on-chain |
+| `receiver` | Guest | Guest embedded wallet | — (receives `releaseFunds` payout) | Bound to guest public key at deploy; locked on funding |
+| `releaseSigner` | Platform | `TRUSTLESS_WORK_RELEASE_SIGNER_SECRET` (prod/Mainnet) | `releaseFunds` after host approval or review-window expiry; can call `startDispute` | `assertDistinctPlatformRoles()` rejects identical key with `disputeResolver` in **all** environments (`PlatformRoleSeparationError`) |
+| `disputeResolver` | Platform (mediator) | `TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET` (prod/Mainnet) | `resolveDispute` (final split), `withdraw_remaining_funds` | Must be distinct from `releaseSigner` in all envs, and distinct from `platformAddress` in prod/Mainnet; requires separate operational custody (KMS / Stellar 2-of-3 multisig / external custodian) before Mainnet |
+| `platformAddress` | Platform (treasury) | `TRUSTLESS_WORK_PLATFORM_ADDRESS` | — (receives `platformFee` in USDC; pre-fund role edits unused in app; can call `startDispute`) | Required explicitly in prod/Mainnet (no fallback to `releaseSigner`) and must be distinct from `disputeResolver`; needs active USDC trustline |
+| `sponsor` *(non-escrow)* | Platform (infra) | `STELLAR_SPONSOR_SECRET_KEY` | Fee-bump wrapper (`wrapFeeBumpTransaction`), sponsored account creation/USDC trustline, host 1 XLM top-up | Refused fallback in prod (`assertNonProductionFallback`); cannot sign escrow releases or move escrowed USDC |
 
 The host signs `deployEscrow` and the guest signs `fundEscrow`. Either party signs `startDispute` when they open or escalate a claim.
+
+## Binary Regulatory Decision Gate (Pre-Mainnet Blocker)
+
+Before enabling Stellar Mainnet or live production funds, a formal business + legal sign-off is required between two mutually exclusive models (reflected in `USER_WALLET_SIGNING_MODE`):
+
+1. **Option A — User-Controlled Signing (`USER_WALLET_SIGNING_MODE=user-controlled`, default):**
+   - Complete Privy 2-of-2 key quorum / passkey user-authorized signing flows (tracked in spikes `#124`–`#128`) so every `deployEscrow`, `fundEscrow`, `approveMilestone`, and `startDispute` carries verifiable `userSignatureAuthorization`.
+   - Combined with independent operational custody separation between `releaseSigner` and `disputeResolver` (dedicated KMS roles, Stellar 2-of-3 multisig, or independent external mediator/custodian), this sustains a non-custodial user-wallet posture.
+2. **Option B — Explicit Server-Custodial PSAV Mode (`USER_WALLET_SIGNING_MODE=server-custodial-psav`):**
+   - Explicitly opt in to server-initiated user signing **only after** obtaining PSAV / Ley N.º 7786 (SUGEF) registration, licensing, and full custodial compliance controls.
+   - Until Option A (`#124`–`#128`) or Option B registration is finalized, the app must NOT claim "non-custodial" status in user-facing copy (see [ADR 0001](decisions/0001-custody-escrow-and-regulatory-classification.md)).
 
 ## How a transaction is sent
 
