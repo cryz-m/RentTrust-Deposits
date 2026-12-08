@@ -56,6 +56,7 @@ export async function resolveEscrowSplit(
     resolveTxHash,
     hostAddress,
     guestAddress,
+    settledBalance: balance,
     hostNet: split.hostNet,
     guestNet: split.guestNet,
     hostDistribution: split.hostDistribution,
