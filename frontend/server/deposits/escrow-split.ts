@@ -22,15 +22,18 @@ export async function resolveEscrowSplit(
     alreadyDisputed: boolean;
     opener: Party;
     /** Records each signed hash before submission (escrow-operation.ts). */
-    onSigned?: (txHash: string) => Promise<void>;
+    onSigned?: (txHash: string, step: string) => Promise<void>;
     /** Marks the point where an envelope may reach the network (escrow-operation.ts). */
     onSubmit?: () => Promise<void>;
+    /** Steps a previous attempt already landed (escrow-operation.ts): never submitted again. */
+    landedSteps?: ReadonlyMap<string, string>;
   },
   tx: ResolvedEscrowTxDeps,
 ) {
   const tw = tx.trustlessWork;
-  let disputeTxHash: string | null = null;
-  if (!input.alreadyDisputed) {
+  // A dispute a previous attempt opened on-chain stays open: only the resolve is left.
+  let disputeTxHash: string | null = input.landedSteps?.get("startDispute") ?? null;
+  if (!input.alreadyDisputed && !disputeTxHash) {
     const openerAddress = await tx.ensureWallet(input.opener.id, input.opener.email);
     const disputed = await tw.startDispute({ depositId: input.depositId, contractId: input.contractId, signer: openerAddress });
     disputeTxHash = (await executeEscrowTx({ depositId: input.depositId, operation: "startDispute", tx: disputed, signer: { kind: "user", userId: input.opener.id }, onSigned: input.onSigned, onSubmit: input.onSubmit }, tx)).txHash;

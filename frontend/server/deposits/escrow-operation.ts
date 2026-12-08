@@ -10,13 +10,17 @@
  *
  * so it also re-checks the status atomically, closing the window between the
  * service's read and its first transaction. The signed transaction hash is
- * stored before submission. A later attempt that finds an abandoned claim asks
- * Horizon what happened to that hash:
- * - SUCCESS: never resubmit. Funding can finish its DB writes with the landed
- *   hash; every other operation needs reconciliation (`/api/cron/escrow-reconciliation`).
- * - FAILED: the transaction cannot land; the claim is taken over at once.
- * - NOT_FOUND: taken over only once the claim is older than the stale window,
- *   after which the signed envelope can no longer be in flight.
+ * stored before submission, per step: operations that send several
+ * transactions (release = approve + release; dispute split = start + resolve)
+ * keep one hash for each, so a retry knows which step landed. A later attempt
+ * that finds an abandoned claim asks Horizon about every recorded hash:
+ * - SUCCESS: never resubmit that step. Funding can finish its DB writes with the
+ *   landed hash, and release/mediation resume after the steps that landed
+ *   (RESUMABLE_STEPS); anything else needs reconciliation
+ *   (`/api/cron/escrow-reconciliation`).
+ * - FAILED: the transaction cannot land; that step is dropped and redone.
+ * - NOT_FOUND: waits until the claim is older than the stale window, after
+ *   which the signed envelope can no longer be in flight.
  *
  * Each claim also carries an opaque token. Every write it makes is fenced on
  * that token, so an attempt that was taken over can neither overwrite the newer
@@ -41,8 +45,23 @@ export type EscrowOperationName =
   | "mediation"
   | "dispute";
 
-/** Operations that can finish their DB writes from a landed transaction hash alone. */
-const RECOVERABLE_OPERATIONS: ReadonlySet<EscrowOperationName> = new Set(["fundEscrow"]);
+/**
+ * Steps (transaction kinds) an operation can safely skip when they already landed.
+ * - fundEscrow: finishes its DB writes from the landed hash alone.
+ * - release / cancel: approve and release are separate transactions; with both
+ *   landed the retry only repeats the payout and the DB writes.
+ * - claimAccept / mediation: the dispute may already be open on-chain. A landed
+ *   resolveDispute is deliberately absent: its payouts depend on a balance that
+ *   is gone once it landed, so it needs reconciliation.
+ * Any other landed step needs reconciliation.
+ */
+const RESUMABLE_STEPS: Partial<Record<EscrowOperationName, ReadonlySet<string>>> = {
+  fundEscrow: new Set(["fundEscrow"]),
+  release: new Set(["approveMilestone", "releaseFunds"]),
+  cancel: new Set(["approveMilestone", "releaseFunds"]),
+  claimAccept: new Set(["startDispute"]),
+  mediation: new Set(["startDispute"]),
+};
 
 export const ESCROW_OPERATION_STALE_MS = 15 * 60_000;
 
@@ -50,7 +69,10 @@ export interface EscrowOperationClaimRow {
   id: string;
   escrowOperation?: string | null;
   escrowOperationStartedAt?: Date | null;
+  /** Latest signed hash. */
   escrowOperationTxHash?: string | null;
+  /** JSON object `{ [step]: hash }` with the signed hash of every step of the claim. */
+  escrowOperationSteps?: string | null;
   escrowOperationToken?: string | null;
 }
 
@@ -72,8 +94,10 @@ export interface EscrowOperationDeps {
 export interface EscrowOperationClaim {
   /** Set when a previous attempt's transaction already landed and must not be resubmitted. */
   recoveredTxHash: string | null;
-  /** Store the signed hash right before submitting it. */
-  recordTx(txHash: string): Promise<void>;
+  /** Steps (transaction kinds, e.g. "approveMilestone") of a previous attempt that landed: skip them. */
+  landedSteps: ReadonlyMap<string, string>;
+  /** Store the signed hash of `step` right before submitting it. Defaults to the operation's name. */
+  recordTx(txHash: string, step?: string): Promise<void>;
   /**
    * Marks the point where the envelope may reach the network. From here on a
    * failure keeps the claim: only Horizon can settle the outcome.
@@ -97,6 +121,24 @@ function claimTakenOver(): EscrowServiceError {
     "The escrow operation claim was taken over by another attempt; this attempt stopped before submitting.",
     409,
   );
+}
+
+/** Recorded step hashes of a held claim. Claims that predate per-step hashes only have the latest one. */
+function heldSteps(held: EscrowOperationClaimRow): Map<string, string> {
+  const steps = new Map<string, string>();
+  if (held.escrowOperationSteps) {
+    try {
+      const parsed: unknown = JSON.parse(held.escrowOperationSteps);
+      if (typeof parsed === "object" && parsed !== null) {
+        for (const [step, hash] of Object.entries(parsed)) if (typeof hash === "string") steps.set(step, hash);
+      }
+    } catch {
+      // Unreadable: fall back to the latest hash below.
+    }
+  }
+  const latest = held.escrowOperationTxHash;
+  if (latest && ![...steps.values()].includes(latest)) steps.set(held.escrowOperation ?? "unknown", latest);
+  return steps;
 }
 
 async function defaultTxStatus(txHash: string): Promise<HorizonTransactionStatus> {
@@ -126,7 +168,7 @@ export async function claimEscrowOperation(
     ...(input.requireNoEscrowRecord ? { escrowRecord: { is: null } } : {}),
   };
 
-  let recoveredTxHash: string | null = null;
+  const landedSteps = new Map<string, string>();
   let acquired =
     (
       await db.depositRequest.updateMany({
@@ -135,6 +177,7 @@ export async function claimEscrowOperation(
           escrowOperation: input.operation,
           escrowOperationStartedAt: now,
           escrowOperationTxHash: null,
+          escrowOperationSteps: null,
           escrowOperationToken: token,
         },
       })
@@ -145,28 +188,32 @@ export async function claimEscrowOperation(
     // The snapshot predates someone else's claim, or the status moved on.
     if (!held.escrowOperation || !held.escrowOperationStartedAt) throw inProgress(null);
     const ageMs = now.getTime() - held.escrowOperationStartedAt.getTime();
-    let resetTxHash = true;
+    const steps = heldSteps(held);
 
-    if (held.escrowOperationTxHash) {
-      const status = await (deps.txStatus ?? defaultTxStatus)(held.escrowOperationTxHash);
-      if (status === "SUCCESS") {
-        if (
-          held.escrowOperation !== input.operation ||
-          !RECOVERABLE_OPERATIONS.has(input.operation)
-        ) {
-          throw new EscrowServiceError(
-            `Escrow operation ${held.escrowOperation} already landed on-chain (tx ${held.escrowOperationTxHash}) but was not recorded; reconciliation required.`,
-            409,
-          );
-        }
-        recoveredTxHash = held.escrowOperationTxHash;
-        resetTxHash = false;
-      } else if (status === "NOT_FOUND" && ageMs < staleAfterMs) {
+    if (steps.size === 0) {
+      if (ageMs < staleAfterMs) throw inProgress(held.escrowOperation);
+    } else {
+      const lookup = deps.txStatus ?? defaultTxStatus;
+      const checked = await Promise.all(
+        [...steps].map(async ([step, hash]) => ({ step, hash, status: await lookup(hash) })),
+      );
+      // A hash Horizon cannot see yet may still land: wait before touching anything.
+      if (ageMs < staleAfterMs && checked.some((c) => c.status === "NOT_FOUND")) {
         throw inProgress(held.escrowOperation);
       }
-    } else if (ageMs < staleAfterMs) {
-      throw inProgress(held.escrowOperation);
+      for (const c of checked) if (c.status === "SUCCESS") landedSteps.set(c.step, c.hash);
+      const resumable = RESUMABLE_STEPS[input.operation];
+      const blocking = [...landedSteps].find(
+        ([step]) => held.escrowOperation !== input.operation || !resumable?.has(step),
+      );
+      if (blocking) {
+        throw new EscrowServiceError(
+          `Escrow operation ${held.escrowOperation} already landed on-chain (${blocking[0]} tx ${blocking[1]}) but was not recorded; reconciliation required.`,
+          409,
+        );
+      }
     }
+    const lastLanded = [...landedSteps.values()].pop() ?? null;
 
     // Take over only the exact claim we inspected (compare-and-swap on its start
     // time and token). The token closes the same-millisecond collision window.
@@ -184,15 +231,21 @@ export async function claimEscrowOperation(
             escrowOperation: input.operation,
             escrowOperationStartedAt: now,
             escrowOperationToken: token,
-            ...(resetTxHash ? { escrowOperationTxHash: null } : {}),
+            // Steps that landed stay recorded; everything else starts over.
+            escrowOperationTxHash: lastLanded,
+            escrowOperationSteps: landedSteps.size > 0 ? JSON.stringify(Object.fromEntries(landedSteps)) : null,
           },
         })
       ).count === 1;
     if (!acquired) throw inProgress(held.escrowOperation);
   }
 
-  let signed = recoveredTxHash !== null;
-  let submitted = recoveredTxHash !== null;
+  const recoveredTxHash = input.operation === "fundEscrow" ? (landedSteps.get("fundEscrow") ?? null) : null;
+  // This attempt's own step hashes, carried over from the steps that already landed.
+  const steps = new Map(landedSteps);
+  let signed = landedSteps.size > 0;
+  // A landed step means the chain moved: only Horizon can settle the rest, so keep the claim on failure.
+  let submitted = landedSteps.size > 0;
   // Every write is fenced on this claim's token, so a stale attempt is a no-op.
   const fence = () => ({
     id,
@@ -206,19 +259,26 @@ export async function claimEscrowOperation(
         escrowOperation: null,
         escrowOperationStartedAt: null,
         escrowOperationTxHash: null,
+        escrowOperationSteps: null,
         escrowOperationToken: null,
       },
     });
 
   return {
     recoveredTxHash,
-    async recordTx(txHash) {
+    landedSteps,
+    async recordTx(txHash, step = input.operation) {
+      const next = new Map(steps).set(step, txHash);
       const result = await db.depositRequest.updateMany({
         where: fence(),
-        data: { escrowOperationTxHash: txHash },
+        data: {
+          escrowOperationTxHash: txHash,
+          escrowOperationSteps: JSON.stringify(Object.fromEntries(next)),
+        },
       });
       // Never let a stale attempt overwrite the newer claim's hash or keep going.
       if (result.count !== 1) throw claimTakenOver();
+      steps.set(step, txHash);
       signed = true;
     },
     async markSubmitting() {
@@ -241,9 +301,10 @@ export async function claimEscrowOperation(
 /**
  * Runs `work` under a claim for operations that cannot be finished from a
  * landed hash alone (release, cancel, claim acceptance, mediation, dispute).
- * `work` receives `recordTx` (pass as `onSigned` to every escrow transaction)
- * and `markSubmitting` (pass as `onSubmit` so a pre-submit failure releases the
- * claim at once).
+ * `work` receives `recordTx` (pass as `onSigned` to every escrow transaction),
+ * `markSubmitting` (pass as `onSubmit` so a pre-submit failure releases the
+ * claim at once) and `landedSteps` (steps a previous attempt already landed;
+ * the work must not submit them again).
  */
 export async function withEscrowOperation<T>(
   db: EscrowOperationStore,
@@ -252,11 +313,12 @@ export async function withEscrowOperation<T>(
   work: (
     recordTx: (txHash: string) => Promise<void>,
     markSubmitting: () => Promise<void>,
+    landedSteps: ReadonlyMap<string, string>,
   ) => Promise<T>,
 ): Promise<T> {
   const claim = await claimEscrowOperation(db, input, deps);
   try {
-    const result = await work(claim.recordTx, claim.markSubmitting);
+    const result = await work(claim.recordTx, claim.markSubmitting, claim.landedSteps);
     await claim.complete();
     return result;
   } catch (error) {

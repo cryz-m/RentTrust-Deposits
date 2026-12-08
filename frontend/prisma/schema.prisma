@@ -275,6 +275,9 @@ model DepositRequest {
   escrowOperation          String?
   escrowOperationStartedAt DateTime?
   escrowOperationTxHash    String?
+  // JSON `{ [step]: hash }`: the signed hash of every transaction of a multi-step operation
+  // (approve + release, start + resolve dispute), so a retry skips the steps that landed.
+  escrowOperationSteps     String?
   // Opaque per-claim fence: a taken-over attempt cannot clear or overwrite it.
   escrowOperationToken     String?
   createdAt             DateTime      @default(now())

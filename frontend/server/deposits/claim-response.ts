@@ -17,7 +17,7 @@ export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
 type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
-type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationToken?: string | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
+type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationSteps?: string | null; escrowOperationToken?: string | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
   depositRequestId: string; actorId: string; actorEmail?: string | null; actorRole: EscrowActorRole;
@@ -98,10 +98,10 @@ export async function respondToPartialClaim(
       escrowOperationStore(db.depositRequest),
       { deposit, operation: "claimAccept", allowedStatuses: ["CLAIM_PROPOSED"] },
       deps?.escrowOperation,
-      async (onSigned, onSubmit) => {
+      async (onSigned, onSubmit, landedSteps) => {
         const split = await resolveEscrowSplit({
           depositId: deposit.id, contractId: escrow.contractId, depositGross, hostGross: resolvedHostAmount,
-          host: deposit.host, guest, alreadyDisputed: false, opener: guest, onSigned, onSubmit,
+          host: deposit.host, guest, alreadyDisputed: false, opener: guest, onSigned, onSubmit, landedSteps,
         }, tx);
         const payout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
         const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });

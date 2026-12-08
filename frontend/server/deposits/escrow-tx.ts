@@ -86,8 +86,11 @@ export async function executeEscrowTx(
     operation: string;
     tx: UnsignedTransactionResponse;
     signer: EscrowSigner;
-    /** Called with the signed envelope's hash before anything is submitted (see escrow-operation.ts). */
-    onSigned?: (txHash: string) => Promise<void>;
+    /**
+     * Called with the signed envelope's hash and the step (`operation`) it belongs to,
+     * before anything is submitted (see escrow-operation.ts).
+     */
+    onSigned?: (txHash: string, step: string) => Promise<void>;
     /**
      * Called immediately before a live network submission. A failure before
      * this point is deterministic (nothing can land) and may release the claim;
@@ -104,7 +107,7 @@ export async function executeEscrowTx(
   // before a submit response arrives.
   const innerHash = transactionHashHex(signedXdr);
   // Record the signed hash before anything is submitted, so a lost response can be reconciled.
-  await input.onSigned?.(innerHash);
+  await input.onSigned?.(innerHash, input.operation);
 
   if (input.operation === "deployEscrow") {
     // A deploy is never reconciled: the caller needs the contract id that only the TW response

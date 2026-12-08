@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Keypair } from "@stellar/stellar-sdk";
 import { createDepositLink } from "../server/deposits/create.ts";
 import {
   EscrowServiceError,
@@ -11,6 +12,7 @@ import {
   ESCROW_OPERATION_STALE_MS,
 } from "../server/deposits/escrow-operation.ts";
 import { cancelDepositBeforeCheckIn } from "../server/deposits/lifecycle.ts";
+import { resolveDisputeSplit } from "../server/deposits/mediation.ts";
 import { approveAndReleaseDeposit } from "../server/deposits/release.ts";
 import type { HorizonTransactionStatus } from "../server/stellar/transactions.ts";
 import { createE2EDeps } from "./helpers/e2e-harness.ts";
@@ -407,7 +409,7 @@ test("the fund path still funds once after the cancel claim change", async () =>
   assert.equal(sentOps("fundEscrow"), 1);
 });
 
-test("a release that landed but was not recorded requires reconciliation and is never resubmitted", async () => {
+test("a different operation never takes over a landed release and needs reconciliation", async () => {
   const { deps, depositId, row, sentOps } = await fundedDeposit();
   const crashing = {
     ...deps,
@@ -431,23 +433,14 @@ test("a release that landed but was not recorded requires reconciliation and is 
       now: () => new Date(Date.now() + ESCROW_OPERATION_STALE_MS * 2),
     },
   };
-  for (const attempt of [
-    () =>
-      approveAndReleaseDeposit(
-        { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
-        landed,
-      ),
+  await assert.rejects(
     () =>
       cancelDepositBeforeCheckIn(
         { depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST" },
         landed,
       ),
-  ]) {
-    await assert.rejects(
-      attempt,
-      (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
-    );
-  }
+    (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
+  );
   assert.equal(sentOps("releaseFunds"), 1);
   assert.equal(row().status, "FUNDED");
 });
@@ -745,4 +738,217 @@ test("reconciliation reports every DB/chain disagreement and stays quiet when th
     { ok: simulated.ok, simulated: simulated.simulated },
     { ok: true, simulated: 1 },
   );
+});
+
+// Two-transaction flows: each step's hash is recorded, so a retry knows which step landed.
+const landedOnHorizon = (sent: Array<{ txHash: string }>) => async (hash: string): Promise<HorizonTransactionStatus> =>
+  sent.some((t) => t.txHash === hash) ? "SUCCESS" : "NOT_FOUND";
+const afterStaleWindow = () => new Date(Date.now() + ESCROW_OPERATION_STALE_MS * 2);
+
+/** A Trustless Work stand-in whose submit of `operation` is lost: nothing lands and Horizon cannot confirm. */
+function losingSubmit(deps: Awaited<ReturnType<typeof fundedDeposit>>["deps"], operation: string) {
+  const tw = Object.create(deps.trustlessWork) as typeof deps.trustlessWork;
+  const original = deps.trustlessWork.sendTransaction.bind(deps.trustlessWork);
+  tw.sendTransaction = async (input) => {
+    if (input.operation === operation) throw new Error("socket hang up");
+    return original(input);
+  };
+  return {
+    ...deps,
+    trustlessWork: tw,
+  };
+}
+
+test("approve landed and release failed: the retry submits only the release", async () => {
+  const { deps, depositId, row, sentOps, tw } = await fundedDeposit();
+  const failing = losingSubmit(deps, "releaseFunds");
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, failing),
+    /socket hang up/,
+  );
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 0);
+  // The claim keeps the release hash as the latest and remembers the approve hash too.
+  assert.equal(row().escrowOperation, "release");
+
+  const retry = {
+    ...deps,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
+  };
+  const result = await approveAndReleaseDeposit(
+    { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+    retry,
+  );
+  assert.equal(sentOps("approveMilestone"), 1, "approve must not be submitted twice");
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(row().status, "RELEASED");
+  assert.equal(row().escrowOperation, null);
+  assert.ok(result.releaseTxHash);
+});
+
+test("approve and release both landed but the DB write failed: the retry completes without resubmitting", async () => {
+  const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("database connection lost");
+    },
+  };
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, crashing),
+    /database connection lost/,
+  );
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(row().status, "FUNDED");
+
+  const retry = {
+    ...deps,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
+  };
+  const result = await approveAndReleaseDeposit(
+    { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+    retry,
+  );
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(row().status, "RELEASED");
+  assert.equal(row().escrowOperation, null);
+  const landedRelease = tw.sent.find((t) => t.operation === "releaseFunds")!.txHash;
+  assert.equal(result.releaseTxHash, landedRelease);
+  assert.equal(
+    store.audits.filter((a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_RELEASED").length,
+    1,
+  );
+});
+
+test("a dispute opened on-chain but not resolved is resumed with the resolve only", async () => {
+  const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  await store.depositRequest.update({
+    where: { id: depositId },
+    data: { assignedMediatorId: "med_1", status: "CLAIM_PROPOSED" },
+  });
+  const input = {
+    depositRequestId: depositId,
+    mediatorId: "med_1",
+    mediatorRole: "ADMIN_MEDIATOR" as const,
+    hostAmount: 75,
+    guestAmount: 175,
+    justification: "Shared responsibility",
+  };
+  const failing = losingSubmit(deps, "resolveDispute");
+  await assert.rejects(() => resolveDisputeSplit(input, failing), /socket hang up/);
+  assert.equal(sentOps("startDispute"), 1);
+  assert.equal(sentOps("resolveDispute"), 0);
+
+  const retry = {
+    ...deps,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
+  };
+  const resolved = await resolveDisputeSplit(input, retry);
+  assert.equal(sentOps("startDispute"), 1, "the dispute must not be opened twice");
+  assert.equal(sentOps("resolveDispute"), 1);
+  assert.equal(row().status, "RESOLVED_SPLIT");
+  assert.equal(row().escrowOperation, null);
+  assert.ok(resolved.releaseTxHash);
+});
+
+test("a resolved dispute that was not recorded still requires reconciliation", async () => {
+  const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  await store.depositRequest.update({
+    where: { id: depositId },
+    data: { assignedMediatorId: "med_1", status: "CLAIM_PROPOSED" },
+  });
+  const input = {
+    depositRequestId: depositId,
+    mediatorId: "med_1",
+    mediatorRole: "ADMIN_MEDIATOR" as const,
+    hostAmount: 75,
+    guestAmount: 175,
+    justification: "Shared responsibility",
+  };
+  const crashing = {
+    ...deps,
+    transitionStatus: async () => {
+      throw new Error("database connection lost");
+    },
+  };
+  await assert.rejects(() => resolveDisputeSplit(input, crashing), /database connection lost/);
+  assert.equal(sentOps("resolveDispute"), 1);
+  const retry = {
+    ...deps,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
+  };
+  await assert.rejects(
+    () => resolveDisputeSplit(input, retry),
+    (error: unknown) => is409(error) && /reconciliation required/.test((error as Error).message),
+  );
+  assert.equal(sentOps("resolveDispute"), 1);
+  assert.equal(row().status, "CLAIM_PROPOSED");
+});
+
+test("the transition committed but clearing the claim failed: the retry is refused and pays nothing twice", async () => {
+  const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
+  let payouts = 0;
+  const countedRail = {
+    initiatePayout: async (input: Parameters<typeof deps.paymentRail.initiatePayout>[0]) => {
+      payouts += 1;
+      return deps.paymentRail.initiatePayout(input);
+    },
+  };
+  // The status write commits; the very next write (clearing the claim) is lost.
+  const realUpdateMany = store.depositRequest.updateMany;
+  let failClear = true;
+  store.depositRequest.updateMany = async (args) => {
+    if (failClear && args.data.escrowOperation === null) {
+      failClear = false;
+      throw new Error("connection reset while clearing the claim");
+    }
+    return realUpdateMany(args);
+  };
+  await assert.rejects(
+    () =>
+      approveAndReleaseDeposit(
+        { depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" },
+        { ...deps, paymentRail: countedRail },
+      ),
+    /clearing the claim/,
+  );
+  assert.equal(row().status, "RELEASED");
+  assert.equal(row().escrowOperation, "release");
+  assert.equal(payouts, 1);
+
+  const retry = {
+    ...deps,
+    paymentRail: countedRail,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent), now: afterStaleWindow },
+  };
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, retry),
+    is409,
+  );
+  assert.equal(payouts, 1, "no second payout");
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 1);
+  assert.equal(
+    store.audits.filter((a) => a.depositRequestId === depositId && a.eventType === "DEPOSIT_RELEASED").length,
+    1,
+  );
+});
+
+test("fundTxHash is the signed inner hash on the normal path, the same one a recovery stores", async () => {
+  const previous = process.env.STELLAR_SPONSOR_SECRET_KEY;
+  // Sponsored: the submit returns the fee-bump's own hash, which must not be what is stored.
+  process.env.STELLAR_SPONSOR_SECRET_KEY = Keypair.random().secret();
+  try {
+    const { deps, depositId, tw } = await setupDeposit();
+    await deployDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+    const funded = await fundDepositEscrow({ depositRequestId: depositId, ...GUEST }, deps);
+    const inner = tw.sent.find((t) => t.operation === "fundEscrow")!;
+    assert.equal(inner.sponsored, true);
+    assert.equal(funded.escrow.fundTxHash, inner.txHash);
+  } finally {
+    if (previous === undefined) delete process.env.STELLAR_SPONSOR_SECRET_KEY;
+    else process.env.STELLAR_SPONSOR_SECRET_KEY = previous;
+  }
 });

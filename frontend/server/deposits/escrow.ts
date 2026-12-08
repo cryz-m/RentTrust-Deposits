@@ -43,7 +43,7 @@ type DepositWithRelations = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null;
   amount: unknown; currency: string; status: DepositStatus;
   stayLengthDays?: number | null; stayReviewStatus?: string | null;
-  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationToken?: string | null;
+  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationSteps?: string | null; escrowOperationToken?: string | null;
   host: DepositParty; guest: DepositParty | null; escrowRecord: EscrowRecordData | null; property: EscrowProperty | null;
 };
 
@@ -197,6 +197,8 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   let updatedEscrow: EscrowRecordData;
   let updatedDeposit: unknown;
   let fundTxHash: string;
+  // Always the signed inner hash (what the claim records and Horizon indexes), never the fee-bump's.
+  let signedHash: string | null = null;
   try {
     if (claim.recoveredTxHash) {
       // A previous attempt funded on-chain but crashed before the DB write: finish it, never re-fund.
@@ -205,7 +207,12 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
       const guestPublicKey = await tx.ensureWallet(deposit.guest.id, deposit.guest.email);
       const amount = Number(deposit.amount);
       const unsigned = await tx.trustlessWork.fundEscrow({ depositId: deposit.id, contractId: escrow.contractId, signer: guestPublicKey, amount });
-      fundTxHash = (await executeEscrowTx({ depositId: deposit.id, operation: "fundEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.guest.id }, onSigned: claim.recordTx, onSubmit: claim.markSubmitting }, tx)).txHash;
+      const onSigned = async (txHash: string, step: string) => {
+        signedHash = txHash;
+        await claim.recordTx(txHash, step);
+      };
+      await executeEscrowTx({ depositId: deposit.id, operation: "fundEscrow", tx: unsigned, signer: { kind: "user", userId: deposit.guest.id }, onSigned, onSubmit: claim.markSubmitting }, tx);
+      fundTxHash = signedHash!;
     }
     updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { fundTxHash, fundedAmount: deposit.amount, fundedAt: new Date() } });
     updatedDeposit = await transitionStatus({
