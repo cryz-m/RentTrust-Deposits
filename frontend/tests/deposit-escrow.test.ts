@@ -36,6 +36,7 @@ function createHarness(
         upsert: async ({ create }) => { upserted = create; return { id: "esc_1", ...create } as never; },
         update: async ({ data }) => ({ ...deposit.escrowRecord!, ...data }),
       },
+      auditEvent: { findFirst: async () => ({ id: "audit_terms" }) },
     },
     transitionStatus: async (input) => { auditEvents.push(input as unknown as Record<string, unknown>); deposit.status = input.toStatus; return { ...deposit }; },
   };
