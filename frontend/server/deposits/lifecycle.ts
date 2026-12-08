@@ -1,5 +1,10 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import type { EscrowFeeBreakdown } from "../../lib/escrow-fees.ts";
+import {
+  computePolicySettlement,
+  evaluateCancellationPolicy,
+  type CancellationPolicyResult,
+} from "../../lib/fee-policy.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -8,6 +13,7 @@ import {
 } from "../compliance/release-guard.ts";
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { resolveEscrowSplit } from "./escrow-split.ts";
 import { resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
 import { releaseEscrowToGuest, type DepositData as ReleasableDeposit } from "./release.ts";
 import { classifyStayLength } from "./stay-policy.ts";
@@ -18,7 +24,7 @@ type EscrowData = {
   serviceProviderAddress: string; releaseSignerAddress: string; releaseTxHash: string | null;
   releasedToGuestAmount: unknown; resolvedAt: Date | null; [key: string]: unknown;
 };
-type CancelDeposit = ReleasableDeposit;
+type CancelDeposit = ReleasableDeposit & { checkInAt?: Date | string | null };
 type ExtendDeposit = {
   id: string; hostId: string; assignedMediatorId?: string | null; status: DepositStatus;
   checkInAt?: Date; checkoutAt: Date; stayReviewStatus?: string | null;
@@ -29,7 +35,7 @@ const CANCELLABLE: readonly DepositStatus[] = ["DRAFT", "PENDING_FUND", "FUNDED"
 const EXTENDABLE: readonly DepositStatus[] = ["PENDING_FUND", "FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 
 export interface CancelDepositInput {
-  depositRequestId: string; actorId: string; actorRole: EscrowActorRole; reason?: string; paymentMethod?: PaymentMethod;
+  depositRequestId: string; actorId: string; actorRole: EscrowActorRole; reason?: string; paymentMethod?: PaymentMethod; now?: Date;
 }
 export interface ExtendDepositInput {
   depositRequestId: string; actorId: string; actorRole: EscrowActorRole; newCheckoutAt: Date; reason?: string;
@@ -49,7 +55,7 @@ export interface LifecycleDeps extends EscrowTxDeps {
 }
 
 export async function cancelDepositBeforeCheckIn(
-  { depositRequestId, actorId, actorRole, reason, paymentMethod = "SINPE" }: CancelDepositInput, deps?: LifecycleDeps,
+  { depositRequestId, actorId, actorRole, reason, paymentMethod = "SINPE", now }: CancelDepositInput, deps?: LifecycleDeps,
 ) {
   const db = deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<LifecycleDeps["db"]>);
   const deposit = (await db.depositRequest.findUnique({ where: { id: depositRequestId }, include: { host: true, guest: true, escrowRecord: true } })) as CancelDeposit | null;
@@ -67,6 +73,17 @@ export async function cancelDepositBeforeCheckIn(
   let approveTxHash: string | null = null;
   let payout: unknown = null;
   let fees: EscrowFeeBreakdown | null = null;
+  const cancellationPolicy: CancellationPolicyResult = deposit.checkInAt
+    ? evaluateCancellationPolicy({ checkInAt: deposit.checkInAt, now })
+    : {
+        refundable: true,
+        minDaysBeforeCheckIn: 2,
+        hoursUntilCheckIn: 48,
+        recipient: "GUEST",
+        ivaApplicable: false,
+        reason: "Cancelación antes del check-in: depósito reembolsable al huésped (fees 50/50).",
+      };
+  let refunded = cancellationPolicy.refundable;
 
   if (deposit.status === "FUNDED" && escrow) {
     await assertReleaseAllowed(
@@ -85,20 +102,82 @@ export async function cancelDepositBeforeCheckIn(
     );
     const tx = resolveEscrowTxDeps(deps);
     const rail = deps?.paymentRail ?? getPaymentRailProvider();
-    const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail });
-    approveTxHash = released.approveTxHash;
-    releaseTxHash = released.releaseTxHash;
-    payout = released.payout;
-    fees = released.fees;
-    escrow = await db.escrowRecord!.update({ where: { id: escrow.id }, data: { releaseTxHash, releasedToGuestAmount: fees!.net, feesWithheldAmount: fees!.platformFee + fees!.trustlessWorkFee, resolvedAt: new Date() } });
+
+    if (cancellationPolicy.refundable) {
+      const released = await releaseEscrowToGuest({ ...deposit, escrowRecord: escrow }, { paymentMethod, tx, rail });
+      approveTxHash = released.approveTxHash;
+      releaseTxHash = released.releaseTxHash;
+      payout = released.payout;
+      fees = released.fees;
+      escrow = await db.escrowRecord!.update({
+        where: { id: escrow.id },
+        data: {
+          releaseTxHash,
+          releasedToGuestAmount: fees!.net,
+          feesWithheldAmount: fees!.platformFee + fees!.trustlessWorkFee,
+          resolvedAt: new Date(),
+        },
+      });
+    } else {
+      const depositGross = Number(deposit.amount);
+      const opener = deposit.guest ?? deposit.host;
+      const split = await resolveEscrowSplit(
+        {
+          depositId: deposit.id,
+          contractId: escrow.contractId,
+          depositGross,
+          hostGross: depositGross,
+          host: deposit.host,
+          guest: opener,
+          alreadyDisputed: false,
+          opener,
+        },
+        tx,
+      );
+      releaseTxHash = split.resolveTxHash;
+      const settlement = computePolicySettlement({
+        depositGross,
+        retainedGross: depositGross,
+        platformFeePercent: tx.trustlessWork.platformFeePercent,
+        method: paymentMethod,
+      });
+      fees = settlement.escrowFees;
+      payout =
+        split.hostNet > 0
+          ? await rail.initiatePayout({
+              depositRequestId: deposit.id,
+              amountUsd: split.hostNet,
+              method: paymentMethod,
+              destinationPublicKey: split.hostAddress,
+              beneficiaryReference: deposit.host.email,
+            })
+          : null;
+      escrow = await db.escrowRecord!.update({
+        where: { id: escrow.id },
+        data: {
+          releaseTxHash,
+          releasedToGuestAmount: 0,
+          releasedToHostAmount: split.hostNet,
+          feesWithheldAmount: split.feesWithheld,
+          resolvedAt: new Date(),
+        },
+      });
+      refunded = false;
+    }
   }
 
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
   const updatedDeposit = await transitionStatus({
     depositRequestId: deposit.id, toStatus: "CANCELLED", actorId, actorRole, eventType: "DEPOSIT_CANCELLED",
-    metadata: { reason: reason ?? null, ...(escrow ? { contractId: escrow.contractId, approveTxHash, releaseTxHash } : {}) },
+    metadata: {
+      reason: reason ?? null,
+      refundable: cancellationPolicy.refundable,
+      recipient: cancellationPolicy.recipient,
+      ivaApplicable: cancellationPolicy.ivaApplicable,
+      ...(escrow ? { contractId: escrow.contractId, approveTxHash, releaseTxHash } : {}),
+    },
   });
-  return { deposit: updatedDeposit, escrow, releaseTxHash, payout };
+  return { deposit: updatedDeposit, escrow, releaseTxHash, payout, fees, refunded, cancellationPolicy };
 }
 
 export async function extendDepositDates(

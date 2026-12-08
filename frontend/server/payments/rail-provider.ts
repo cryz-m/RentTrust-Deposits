@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 export const PAYMENT_METHODS = ["SINPE", "CARD"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const FEE_ABSORPTION_POLICIES = ["HOST_ABSORBS", "GUEST_PAYS", "PLATFORM_ABSORBS"] as const;
+export const FEE_ABSORPTION_POLICIES = ["HOST_ABSORBS", "GUEST_PAYS", "PLATFORM_ABSORBS", "SPLIT_50_50"] as const;
 export type FeeAbsorptionPolicy = (typeof FEE_ABSORPTION_POLICIES)[number];
 
 export type EstimateFeesInput = { amountUsd: number; method: PaymentMethod; policy?: FeeAbsorptionPolicy };
@@ -87,8 +87,18 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
     assertPositiveAmount(amountUsd);
     const grossAmount = roundCents(amountUsd);
     const feeAmount = method === "SINPE" ? 0 : roundCents(grossAmount * 0.029 + 0.3);
-    const guestChargedAmount = policy === "GUEST_PAYS" ? roundCents(grossAmount + feeAmount) : grossAmount;
-    const hostFeeAmount = policy === "HOST_ABSORBS" ? feeAmount : 0;
+    const guestChargedAmount =
+      policy === "GUEST_PAYS"
+        ? roundCents(grossAmount + feeAmount)
+        : policy === "SPLIT_50_50"
+          ? roundCents(grossAmount + feeAmount / 2)
+          : grossAmount;
+    const hostFeeAmount =
+      policy === "HOST_ABSORBS"
+        ? feeAmount
+        : policy === "SPLIT_50_50"
+          ? roundCents(feeAmount - roundCents(feeAmount / 2))
+          : 0;
     return { method, policy, grossAmount, feeAmount, netUsdcAmount: grossAmount, guestChargedAmount, hostFeeAmount };
   }
 

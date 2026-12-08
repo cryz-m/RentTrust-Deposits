@@ -53,9 +53,11 @@ test("buildFiscalReceiptBreakdown with fees lists platform and network fees and 
   const r = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 75, currency: "USDC", platformFeePercent: 1 });
   assert.equal(r.platformFee, 2.5);
   assert.equal(r.networkFee, 0.75);
-  // 246.75 net, 30% retained.
-  assert.equal(r.retainedNetAmount, 74.025);
-  assert.equal(r.refundedNetAmount, 172.725);
+  // 246.75 net, $3.25 total fees split 50/50 ($1.625 guest / $1.625 host).
+  assert.equal(r.guestFeeShare, 1.625);
+  assert.equal(r.hostFeeShare, 1.625);
+  assert.equal(r.retainedNetAmount, 73.375);
+  assert.equal(r.refundedNetAmount, 173.375);
   assert.match(r.summaryText, /Comisión de plataforma \(1%\)/);
   assert.match(r.summaryText, /Trustless Work \(0\.3%\)/);
   assert.match(r.summaryText, /Neto recibido por el alojamiento/);

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
+import { computePolicySettlement, DEFAULT_PLATFORM_FEE_PERCENT } from "@/lib/fee-policy";
 import { buildFiscalReceiptBreakdown } from "@/lib/legal-cr";
 
 type PaymentMethod = "SINPE" | "CARD";
@@ -23,13 +24,14 @@ export interface GuestPaymentFlowProps {
   guestName?: string | null;
   fundTxHash?: string | null;
   releaseTxHash?: string | null;
+  platformFeePercent?: number;
   onFunded?: (updated: FundedDepositUpdate) => void;
 }
 
 const PROTECTED_STATUSES = new Set(["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED"]);
 const STELLAR_TX_URL = "https://stellar.expert/explorer/testnet/tx/";
 const PAYMENT_OPTIONS: ReadonlyArray<{ id: PaymentMethod; title: string; subtitle: string }> = [
-  { id: "SINPE", title: "SINPE Móvil", subtitle: "Transferencia inmediata sin comisiones" },
+  { id: "SINPE", title: "SINPE Móvil", subtitle: "Transferencia inmediata con descuento (sin cargo de entrada)" },
   {
     id: "CARD",
     title: "Tarjeta de crédito o débito",
@@ -72,6 +74,7 @@ export function GuestPaymentFlow({
   guestName,
   fundTxHash,
   releaseTxHash,
+  platformFeePercent = DEFAULT_PLATFORM_FEE_PERCENT,
   onFunded,
 }: GuestPaymentFlowProps) {
   const [method, setMethod] = useState<PaymentMethod>("SINPE");
@@ -87,10 +90,20 @@ export function GuestPaymentFlow({
   }, [isProtected]);
 
   const formattedAmount = formatPublicAmount(amount, currency);
+  const settlement = computePolicySettlement({
+    depositGross: amount,
+    retainedGross: 0,
+    platformFeePercent,
+    method,
+  });
+  const formattedNetAmount = formatPublicAmount(settlement.guestNet, currency);
+  const formattedGuestFee = formatPublicAmount(settlement.guestEscrowFeeShare, currency);
   const fiscal = buildFiscalReceiptBreakdown({
     depositAmount: amount,
     retainedAmount: 0,
     currency,
+    platformFeePercent,
+    method,
   });
   const isReleased = status === "RELEASED";
 
@@ -125,7 +138,9 @@ export function GuestPaymentFlow({
       `Estado: ${isReleased ? "Depósito Devuelto" : "Depósito Protegido"}`,
       `Propiedad: ${propertyName}`,
       `Huésped: ${guestName?.trim() || "Huésped verificado"}`,
-      `Monto reembolsable: ${formattedAmount}`,
+      `Monto bruto del depósito: ${formattedAmount}`,
+      `Tu parte de comisiones (50%): ${formattedGuestFee}`,
+      `Monto neto a devolver: ${formattedNetAmount}`,
       `Devolución automática: ${fmtRelease(reviewDeadlineAt)}`,
       `Referencia: ${id}`,
       ...(fundTxHash ? [`Tx resguardo (Stellar Testnet): ${STELLAR_TX_URL}${fundTxHash}`] : []),
@@ -185,16 +200,19 @@ export function GuestPaymentFlow({
             </h2>
             <p className="text-sm text-slate-600">
               {isReleased
-                ? `Tu depósito para ${propertyName} fue liberado sin cargos.`
+                ? `Tu depósito para ${propertyName} fue liberado. Neto recibido tras comisiones (50/50): ${formattedNetAmount}.`
                 : `Tu garantía para ${propertyName} está resguardada de forma segura.`}
             </p>
           </div>
         </div>
         <div className="grid grid-cols-1 gap-3 rounded-xl bg-slate-50 p-3.5 text-sm sm:grid-cols-2">
           <div>
-            <p className="text-xs text-slate-600">Monto reembolsable</p>
+            <p className="text-xs text-slate-600">Depósito bruto / Neto estimado</p>
             <p className="mt-0.5 text-lg font-bold text-slate-900 tabular-nums">
-              {formattedAmount}
+              {formattedNetAmount}
+            </p>
+            <p className="text-[11px] text-slate-500 tabular-nums">
+              Bruto {formattedAmount} · tu 50% de comisiones: {formattedGuestFee}
             </p>
           </div>
           <div>
@@ -203,7 +221,7 @@ export function GuestPaymentFlow({
           </div>
         </div>
         <p className="rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-          {fiscal.custodyLabel}.
+          {fiscal.custodyLabel}. {settlement.fxNotice}
         </p>
         <button
           type="button"
@@ -243,8 +261,17 @@ export function GuestPaymentFlow({
       <div>
         <h2 className="text-base font-bold text-slate-900">Elige cómo proteger tu depósito</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Monto reembolsable:{" "}
+          Depósito bruto:{" "}
           <span className="font-semibold text-slate-900 tabular-nums">{formattedAmount}</span>
+          {" · "}Devolución neta estimada:{" "}
+          <span className="font-semibold text-emerald-700 tabular-nums">{formattedNetAmount}</span>
+        </p>
+        <p className="mt-1 text-xs text-slate-500">
+          Comisiones divididas 50/50 entre huésped y anfitrión (tu parte: {formattedGuestFee}).
+          {method === "SINPE"
+            ? " Descuento SINPE aplicado: sin cargo adicional de entrada."
+            : ` Cargo adicional de tarjeta (tu 50%): ${formatPublicAmount(settlement.onRamp.guestOnRampShare, currency)}.`}
+          {" "}Cancelación reembolsable con 2 o más días antes del check-in. {settlement.fxNotice}
         </p>
       </div>
       {error && (

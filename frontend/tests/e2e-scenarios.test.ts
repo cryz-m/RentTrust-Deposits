@@ -20,8 +20,8 @@ async function setupFundedDeposit(amount = 250, reviewWindowHours = 48) {
   await store.user.create({ data: { id: "med_1", email: "mediator@renttrust.cr", role: "ADMIN_MEDIATOR" } });
   await store.property.create({ data: { id: "prop_1", hostId: "host_1", name: "Casa Tamarindo", reviewWindowHours, currency: "USDC", isActive: true, ...completeOnboarding() } });
 
-  const checkInAt = new Date(Date.now() + 86_400_000);
-  const checkoutAt = new Date(Date.now() + 4 * 86_400_000);
+  const checkInAt = new Date(Date.now() + 3 * 86_400_000);
+  const checkoutAt = new Date(Date.now() + 5 * 86_400_000);
   const deposit = await createDepositLink("host_1", { propertyId: "prop_1", guestEmail: "guest@renttrust.cr", guestName: "Ana", amount, checkInAt, checkoutAt }, { db: store });
 
   const otpCode = generateOtpCode();
