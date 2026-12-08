@@ -8,20 +8,30 @@ type PropertyCatalogProps = {
   type: string;
   /** Route the search form and filter chips point to (e.g. "/" or "/propiedades"). */
   basePath: string;
+  /** Optional hash fragment to preserve scroll position (e.g. "#alojamientos"). */
+  anchor?: string;
+  /** Heading level for each property card title. */
+  headingLevel?: "h2" | "h3";
 };
 
-export async function PropertyCatalog({ query, type, basePath }: PropertyCatalogProps) {
+export async function PropertyCatalog({
+  query,
+  type,
+  basePath,
+  anchor = "",
+  headingLevel = "h2",
+}: PropertyCatalogProps) {
   const properties = await listPublicProperties({ query, type });
   const chipHref = (chipType: string) => {
     const params = new URLSearchParams({ ...(query ? { q: query } : {}), ...(chipType ? { tipo: chipType } : {}) });
     const qs = params.toString();
-    return qs ? `${basePath}?${qs}` : basePath;
+    return `${qs ? `${basePath}?${qs}` : basePath}${anchor}`;
   };
 
   return (
     <div className="space-y-6">
       <section className="space-y-4">
-        <form action={basePath} className="flex gap-2">
+        <form action={`${basePath}${anchor}`} className="flex gap-2">
           {type && <input type="hidden" name="tipo" value={type} />}
           <input
             type="search" name="q" defaultValue={query} placeholder="Buscar por nombre o zona (ej. Tamarindo)"
@@ -49,11 +59,11 @@ export async function PropertyCatalog({ query, type, basePath }: PropertyCatalog
           <p className="mt-1 text-sm text-slate-600">
             {query || type ? "Prueba con otra búsqueda o quita los filtros." : "Todavía no hay alojamientos publicados."}
           </p>
-          {(query || type) && <Link href={basePath} className="mt-3 inline-block text-sm font-semibold text-emerald-700 hover:text-emerald-800">Ver todos</Link>}
+          {(query || type) && <Link href={`${basePath}${anchor}`} className="mt-3 inline-block text-sm font-semibold text-emerald-700 hover:text-emerald-800">Ver todos</Link>}
         </div>
       ) : (
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-          {properties.map((property) => <PropertyCard key={property.id} property={property} />)}
+          {properties.map((property) => <PropertyCard key={property.id} property={property} headingLevel={headingLevel} />)}
         </div>
       )}
     </div>

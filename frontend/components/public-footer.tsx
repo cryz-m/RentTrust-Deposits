@@ -13,7 +13,7 @@ export function PublicFooter() {
     <footer className="border-t border-slate-200 pt-8 pb-4 text-sm">
       <div className="grid gap-8 sm:grid-cols-[1.5fr_1fr_1fr]">
         <div className="space-y-3">
-          <BrandMark />
+          <BrandMark priority={false} />
           <p className="max-w-xs text-slate-500">
             Depósitos de garantía en escrow para hoteles y Airbnb, con Trustless Work sobre Stellar.
           </p>

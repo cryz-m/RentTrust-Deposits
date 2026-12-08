@@ -30,17 +30,26 @@ export function PhotoGallery({ images, title }: { images: string[]; title: strin
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (!dialogRef.current?.open) return;
-      if (event.key === "ArrowRight") step(1);
-      if (event.key === "ArrowLeft") step(-1);
+      if (!dialogRef.current?.open || count <= 1) return;
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        step(1);
+      }
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        step(-1);
+      }
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [step]);
+  }, [count, step]);
 
   function onStripScroll() {
     const strip = stripRef.current;
-    if (strip) setStripIndex(Math.round(strip.scrollLeft / strip.clientWidth));
+    if (strip && strip.clientWidth > 0) {
+      const next = Math.round(strip.scrollLeft / strip.clientWidth);
+      setStripIndex(Math.max(0, Math.min(count - 1, next)));
+    }
   }
 
   if (count === 0) return null;
@@ -89,7 +98,6 @@ export function PhotoGallery({ images, title }: { images: string[]; title: strin
         ref={dialogRef}
         aria-label={`Fotos de ${title}`}
         className="m-0 h-dvh max-h-none w-screen max-w-none bg-slate-950 p-0 text-white backdrop:bg-slate-950/90"
-        onClick={(event) => { if (event.target === dialogRef.current) dialogRef.current?.close(); }}
       >
         <div className="flex h-full flex-col">
           <div className="flex h-14 shrink-0 items-center justify-between px-4">
@@ -98,7 +106,10 @@ export function PhotoGallery({ images, title }: { images: string[]; title: strin
               <Icon d={CLOSE} size={22} />
             </button>
           </div>
-          <div className="relative flex min-h-0 flex-1 items-center justify-center px-2 sm:px-16">
+          <div
+            className="relative flex min-h-0 flex-1 items-center justify-center px-2 sm:px-16"
+            onClick={(event) => { if (event.target === event.currentTarget) dialogRef.current?.close(); }}
+          >
             <img key={images[index]} src={images[index]} alt={`${title}, foto ${index + 1} de ${count}`} className="max-h-full max-w-full object-contain" />
             {count > 1 && (
               <>

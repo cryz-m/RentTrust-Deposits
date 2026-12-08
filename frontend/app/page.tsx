@@ -36,13 +36,13 @@ export default async function HomePage({
 }) {
   const token = (await cookies()).get(SESSION_COOKIE_NAME)?.value;
   if (token) {
-    let isValidSession = false;
+    let role: string | null = null;
     try {
-      isValidSession = Boolean(verifySessionToken(token));
+      role = verifySessionToken(token)?.role ?? null;
     } catch {
-      isValidSession = false;
+      role = null;
     }
-    if (isValidSession) {
+    if (role && role !== "GUEST") {
       redirect("/dashboard");
     }
   }
@@ -140,7 +140,7 @@ export default async function HomePage({
                 Ver catálogo completo
               </Link>
             </div>
-            <PropertyCatalog query={q} type={tipo} basePath="/" />
+            <PropertyCatalog query={q} type={tipo} basePath="/" anchor="#alojamientos" headingLevel="h3" />
           </section>
 
           <section

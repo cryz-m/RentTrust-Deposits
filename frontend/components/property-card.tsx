@@ -3,8 +3,15 @@ import { formatAutoReturnWindow, formatPublicAmount } from "@/lib/deposit-ui";
 import { propertyTypeLabel } from "@/lib/property-ui";
 import type { PublicPropertyDto } from "@/server/catalog/service";
 
-export function PropertyCard({ property }: { property: PublicPropertyDto }) {
+export function PropertyCard({
+  property,
+  headingLevel = "h2",
+}: {
+  property: PublicPropertyDto;
+  headingLevel?: "h2" | "h3";
+}) {
   const { metadata } = property;
+  const Heading = headingLevel;
   return (
     <Link
       href={`/propiedades/${property.id}`}
@@ -24,7 +31,7 @@ export function PropertyCard({ property }: { property: PublicPropertyDto }) {
         </span>
       </div>
       <div className="flex flex-1 flex-col gap-1.5 p-4">
-        <h2 className="text-lg font-semibold leading-snug text-slate-900 group-hover:text-emerald-700">{property.name}</h2>
+        <Heading className="text-lg font-semibold leading-snug text-slate-900 group-hover:text-emerald-700">{property.name}</Heading>
         {property.address && <p className="text-sm text-slate-500">{property.address}</p>}
         {metadata.summary && <p className="line-clamp-2 text-sm text-slate-600">{metadata.summary}</p>}
         <dl className="mt-auto flex items-end justify-between gap-3 border-t border-dashed border-slate-200 pt-3 text-sm">
@@ -34,7 +41,10 @@ export function PropertyCard({ property }: { property: PublicPropertyDto }) {
               {property.defaultDepositAmount != null ? formatPublicAmount(property.defaultDepositAmount, property.currency) : "A definir"}
             </dd>
           </div>
-          <dd className="max-w-[9rem] text-right text-xs leading-snug text-emerald-700">{formatAutoReturnWindow(property.reviewWindowHours)}</dd>
+          <div className="max-w-[9rem] text-right">
+            <dt className="sr-only">Devolución</dt>
+            <dd className="text-xs leading-snug text-emerald-700">{formatAutoReturnWindow(property.reviewWindowHours)}</dd>
+          </div>
         </dl>
       </div>
     </Link>

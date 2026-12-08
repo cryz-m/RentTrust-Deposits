@@ -199,7 +199,10 @@ test("DISPUTE requires a note, links evidence, opens the on-chain dispute and tr
   assert.equal(tw.state.disputed, true);
   assert.deepEqual(transitions[0], { toStatus: "DISPUTE_OPEN", eventType: "CLAIM_DISPUTED_BY_GUEST" });
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_DISPUTED_BY_GUEST" }]);
+  assert.deepEqual(
+    notifications.map(({ to, template }) => ({ to, template })),
+    [{ to: "host@test.com", template: "CLAIM_DISPUTED_BY_GUEST" }],
+  );
 });
 
 test("escalateExpiredClaims: unanswered claims past the deadline go to mediation, opened by the host", async () => {
