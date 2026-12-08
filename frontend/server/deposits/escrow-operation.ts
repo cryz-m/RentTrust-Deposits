@@ -64,6 +64,9 @@ const RESUMABLE_STEPS: Partial<Record<EscrowOperationName, ReadonlySet<string>>>
   mediation: new Set(["startDispute"]),
 };
 
+/** Steps that are followed by a second transaction in the same operation. */
+const FIRST_OF_TWO_STEPS: ReadonlySet<string> = new Set(["approveMilestone", "startDispute"]);
+
 export const ESCROW_OPERATION_STALE_MS = 15 * 60_000;
 
 export interface EscrowOperationClaimRow {
@@ -213,6 +216,11 @@ export async function claimEscrowOperation(
           409,
         );
       }
+      // A landed first step of a two-transaction flow means a fresh claim may
+      // still be signing its second step: never take it over inside the window.
+      if (ageMs < staleAfterMs && [...landedSteps.keys()].some((step) => FIRST_OF_TWO_STEPS.has(step))) {
+        throw inProgress(held.escrowOperation);
+      }
     }
     const lastLanded = [...landedSteps.values()].pop() ?? null;
 
@@ -226,6 +234,9 @@ export async function claimEscrowOperation(
             escrowOperation: held.escrowOperation,
             escrowOperationStartedAt: held.escrowOperationStartedAt,
             escrowOperationToken: held.escrowOperationToken ?? null,
+            // Also fence on the step map we inspected, so a step recorded after
+            // our snapshot makes the takeover fail instead of being overwritten.
+            escrowOperationSteps: held.escrowOperationSteps ?? null,
             ...guard,
           },
           data: {

@@ -786,6 +786,33 @@ test("approve landed and release failed: the retry submits only the release", as
   assert.ok(result.releaseTxHash);
 });
 
+test("a fresh claim whose approve already landed is never taken over inside the stale window", async () => {
+  const { deps, depositId, row, sentOps, tw } = await fundedDeposit();
+  const failing = losingSubmit(deps, "releaseFunds");
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, failing),
+    /socket hang up/,
+  );
+  // Attempt A is between its two transactions: approve landed, release not signed yet.
+  const live = row();
+  const steps = JSON.parse(String(live.escrowOperationSteps ?? "{}")) as Record<string, string>;
+  live.escrowOperationSteps = JSON.stringify({ approveMilestone: steps.approveMilestone });
+  live.escrowOperationTxHash = steps.approveMilestone;
+  live.escrowOperationStartedAt = new Date();
+  const tokenBefore = live.escrowOperationToken;
+  const concurrent = {
+    ...deps,
+    escrowOperation: { txStatus: landedOnHorizon(tw.sent) },
+  };
+  await assert.rejects(
+    () => approveAndReleaseDeposit({ depositRequestId: depositId, actorId: "host_1", actorRole: "HOST" }, concurrent),
+    (error: unknown) => is409(error),
+  );
+  assert.equal(sentOps("approveMilestone"), 1);
+  assert.equal(sentOps("releaseFunds"), 0, "a concurrent request submits nothing");
+  assert.equal(row().escrowOperationToken, tokenBefore, "the live claim keeps its owner");
+});
+
 test("approve and release both landed but the DB write failed: the retry requires reconciliation and pays nothing", async () => {
   const { deps, depositId, row, sentOps, tw, store } = await fundedDeposit();
   let payouts = 0;
