@@ -160,7 +160,8 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
 }
 
 export const PAYMENT_RAIL_NOT_CONFIGURED = "PAYMENT_RAIL_NOT_CONFIGURED";
-export const TESTNET_MOCK_RAIL = "testnet-mock";
+export const MOCK_RAIL = "mock";
+export const PAYMENT_RAIL_MODES = ["mock", "sandbox", "live"] as const;
 
 export class PaymentRailConfigurationError extends Error {
   readonly code = PAYMENT_RAIL_NOT_CONFIGURED;
@@ -171,32 +172,35 @@ export class PaymentRailConfigurationError extends Error {
   }
 }
 
-export type PaymentRailMode = typeof TESTNET_MOCK_RAIL | "not-configured";
+export type PaymentRailMode = typeof MOCK_RAIL | "not-configured";
 
 /**
- * Which rail this environment may use, without building it.
+ * Which rail this environment may use, without building it. `PAYMENT_RAIL_MODE`
+ * is `mock`, `sandbox` or `live`.
  * - Production (`APP_ENV`/`NODE_ENV` production or mainnet): no live rail is
  *   implemented yet, so every value is refused.
+ * - Outside production only `mock` is implemented; `sandbox`, `live` and unknown
+ *   values are refused until a provider exists.
  * - A deployed non-production build (`NODE_ENV=production`, e.g. staging on
- *   Testnet) must opt in with `PAYMENT_RAIL_PROVIDER=testnet-mock`.
+ *   Testnet) must opt in with `PAYMENT_RAIL_MODE=mock`.
  * - Local development and tests default to the mock.
  */
 export function resolvePaymentRailMode(env: Record<string, string | undefined> = process.env): PaymentRailMode {
-  const configured = env.PAYMENT_RAIL_PROVIDER?.trim().toLowerCase() || null;
+  const configured = env.PAYMENT_RAIL_MODE?.trim().toLowerCase() || null;
   if (isProductionOrMainnet(env)) return "not-configured";
-  if (configured === TESTNET_MOCK_RAIL) return TESTNET_MOCK_RAIL;
+  if (configured === MOCK_RAIL) return MOCK_RAIL;
   if (configured) return "not-configured";
-  return env.NODE_ENV === "production" ? "not-configured" : TESTNET_MOCK_RAIL;
+  return env.NODE_ENV === "production" ? "not-configured" : MOCK_RAIL;
 }
 
 let cachedProvider: PaymentRailProvider | null = null;
 
 export function getPaymentRailProvider(env: Record<string, string | undefined> = process.env): PaymentRailProvider {
-  if (resolvePaymentRailMode(env) !== TESTNET_MOCK_RAIL) {
+  if (resolvePaymentRailMode(env) !== MOCK_RAIL) {
     throw new PaymentRailConfigurationError(
       isProductionOrMainnet(env)
         ? "No live payment rail is configured; simulated payouts are not allowed in production."
-        : `Payment rail is not configured; set PAYMENT_RAIL_PROVIDER=${TESTNET_MOCK_RAIL} to use the Testnet mock outside production.`,
+        : `Payment rail is not configured; set PAYMENT_RAIL_MODE=${MOCK_RAIL} to use the mock outside production.`,
     );
   }
   if (!cachedProvider) cachedProvider = new TestnetMockRailProvider();

@@ -10,7 +10,8 @@
  * - lists what production is missing or has wrong (`findProductionConfigProblems`);
  * - refuses to start a production server with problems (`assertProductionConfig`,
  *   called from `instrumentation.ts`);
- * - checks on Horizon that the platform fee address holds a USDC trustline.
+ * - checks on Horizon that the platform fee address holds a USDC trustline
+ *   (`checkPlatformUsdcTrustline`, used by `GET /api/health`, not at startup).
  */
 import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
 import {
@@ -212,13 +213,8 @@ export function findProductionConfigProblems(env: Env = process.env): string[] {
     if (!Number.isFinite(fee) || fee < 0 || fee > 99)
       problems.push("TRUSTLESS_WORK_PLATFORM_FEE_PERCENT must be between 0 and 99");
   }
-  if (env.TRUSTLESS_WORK_PLATFORM_FEE_BPS !== undefined) {
-    problems.push(
-      "TRUSTLESS_WORK_PLATFORM_FEE_BPS is not read; use TRUSTLESS_WORK_PLATFORM_FEE_PERCENT",
-    );
-  }
   if (resolvePaymentRailMode(env) === "not-configured") {
-    problems.push("PAYMENT_RAIL_PROVIDER has no live provider (PAYMENT_RAIL_NOT_CONFIGURED)");
+    problems.push("PAYMENT_RAIL_MODE has no usable rail (PAYMENT_RAIL_NOT_CONFIGURED)");
   }
   if (
     isConfiguredValue(env.SANCTIONS_SCREENING_PROVIDER) &&
@@ -266,7 +262,7 @@ export type TrustlineCheck =
       address: string | null;
     };
 
-/** Asks Horizon whether the platform fee address can receive USDC. */
+/** Asks Horizon whether the platform fee address can receive USDC. Called from the health check only. */
 export async function checkPlatformUsdcTrustline(
   env: Env = process.env,
   fetchFn: typeof fetch = fetch,
@@ -299,36 +295,4 @@ export async function checkPlatformUsdcTrustline(
     body?.balances?.some((b) => b.asset_code === code && b.asset_issuer === issuer),
   );
   return hasTrustline ? { ok: true, address } : { ok: false, reason: "NO_USDC_TRUSTLINE", address };
-}
-
-/**
- * Startup guard for production: static configuration and the platform trustline
- * are checked independently so one failure does not hide the other. Horizon
- * outages do not block startup (logged by the caller); a definitive "no
- * account" or "no trustline" does, because every release would fail on-chain
- * when the platform fee cannot be paid.
- */
-export async function assertProductionReadiness(
-  env: Env = process.env,
-  fetchFn: typeof fetch = fetch,
-): Promise<TrustlineCheck | null> {
-  if (!isProductionOrMainnet(env)) return null;
-  const problems = findProductionConfigProblems(env);
-  // Only ask Horizon when the address is configured; a missing or malformed
-  // address is already reported by findProductionConfigProblems.
-  const trustline = isConfiguredValue(env.TRUSTLESS_WORK_PLATFORM_ADDRESS)
-    ? await checkPlatformUsdcTrustline(env, fetchFn)
-    : null;
-  if (
-    trustline &&
-    !trustline.ok &&
-    trustline.reason !== "HORIZON_UNAVAILABLE" &&
-    trustline.reason !== "ADDRESS_NOT_CONFIGURED"
-  ) {
-    problems.push(
-      `TRUSTLESS_WORK_PLATFORM_ADDRESS has no usable USDC trustline (${trustline.reason})`,
-    );
-  }
-  if (problems.length > 0) throw new ProductionConfigError(problems);
-  return trustline;
 }

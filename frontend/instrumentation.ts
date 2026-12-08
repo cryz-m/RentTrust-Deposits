@@ -5,14 +5,13 @@
  */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
-  const { assertProductionReadiness, ProductionConfigError } =
+  const { assertProductionConfig, ProductionConfigError } =
     await import("./server/config/runtime-config.ts");
   const { logStructured } = await import("./server/observability/logger.ts");
   try {
-    const trustline = await assertProductionReadiness();
-    if (trustline && !trustline.ok) {
-      logStructured("warn", "startup.platform_trustline_unverified", { reason: trustline.reason });
-    }
+    // Static checks only: the platform USDC trustline needs the network, so it
+    // is reported by GET /api/health instead of blocking startup.
+    assertProductionConfig();
   } catch (error) {
     // Next would keep the process alive and answer 500 to every request; exit
     // instead so the platform reports a failed start and keeps the old version.
