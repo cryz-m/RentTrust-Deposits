@@ -99,6 +99,12 @@ export function buildFiscalReceiptBreakdown(input: {
           `Comisiones divididas 50/50 — Huésped: ${formatFiscalAmount(guestFeeShare, input.currency)} · Alojamiento: ${formatFiscalAmount(hostFeeShare, input.currency)}`,
           `Neto recibido por el huésped: ${formatFiscalAmount(refundedNetAmount, input.currency)}`,
           ...(retainedAmount > 0 ? [`Neto recibido por el alojamiento: ${formatFiscalAmount(retainedNetAmount, input.currency)}`] : []),
+          ...(settlement && settlement.hostFeeReceivable > 0
+            ? [`Incluye adelanto de RentTrust por la comisión del alojamiento: ${formatFiscalAmount(settlement.hostFeeReceivable, input.currency)}`]
+            : []),
+          ...(settlement && settlement.guestFeeReceivable > 0
+            ? [`Incluye adelanto de RentTrust por la comisión del huésped: ${formatFiscalAmount(settlement.guestFeeReceivable, input.currency)}`]
+            : []),
           FX_SETTLEMENT_NOTICE,
         ]
       : []),

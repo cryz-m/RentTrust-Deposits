@@ -92,14 +92,14 @@ export async function respondToPartialClaim(
       depositId: deposit.id, contractId: escrow.contractId, depositGross, hostGross: resolvedHostAmount,
       host: deposit.host, guest, alreadyDisputed: false, opener: guest,
     }, tx);
-    const payout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
+    const payout = split.guestPayoutAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestPayoutAmount, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
     const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
     const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
     const updatedDeposit = await transitionStatus({
       depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId, actorRole, eventType: "CLAIM_ACCEPTED_SPLIT",
-      metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, payoutId: payout?.payoutId ?? null },
+      metadata: { claimDisputeId: claim.id, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash: split.resolveTxHash, resolvedHostAmount, resolvedGuestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld, hostTopUp: split.hostTopUp, guestTopUp: split.guestTopUp, hostFeeReceivable: split.hostFeeReceivable, guestFeeReceivable: split.guestFeeReceivable, payoutId: payout?.payoutId ?? null },
     });
-    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostNet });
+    notifyHost("CLAIM_ACCEPTED_BY_GUEST", { claimedAmount: resolvedHostAmount, hostAmount: split.hostPayoutAmount });
     return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
   }
 

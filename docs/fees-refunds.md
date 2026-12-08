@@ -23,8 +23,8 @@ Esta política define una única regla de negocio para comisiones (*fees*), devo
 
 ### Liquidación técnica del 50/50 en escrow on-chain
 Trustless Work v1 descuenta el `1.3%` total (`1.0%` plataforma + `0.3%` protocolo) directamente del saldo del escrow al liberar fondos:
-- **En reclamos/disputas con split:** el total de fees se divide **50/50 exacto** entre huésped y anfitrión (`guestFeeShare = totalFees / 2`, `hostFeeShare = totalFees / 2`). Si la porción bruta del anfitrión fuera menor que su 50% de fees, su neto se acota a `0` y la diferencia se registra como cuenta por cobrar al anfitrión en el ledger.
-- **En liberación 100% al huésped (auto-release o cancelación ≥ 2 días):** el contrato deduce `1.3%` del saldo del escrow; la mitad (`0.65%`) corresponde al huésped y la otra mitad (`0.65%`) corresponde al anfitrión (registrada como cuenta por cobrar/liquidación del anfitrión o compensada por la plataforma según el riel activo).
+- **En reclamos/disputas con split:** el total de fees se divide **50/50 exacto** entre huésped y anfitrión (`guestFeeShare = totalFees / 2`, `hostFeeShare = totalFees / 2`). Si la porción bruta del anfitrión fuera menor que su 50% de fees, su neto se acota a `0`: RentTrust adelanta esa diferencia off-chain a la otra parte y la registra como cuenta por cobrar a quien no cubrió su 50% (`hostFeeReceivable` / `guestFeeReceivable`). Las distribuciones on-chain se calculan con `computeOnChainPolicySplit` para que el neto de cada parte coincida con el 50/50.
+- **En liberación 100% al huésped (auto-release o cancelación reembolsable):** el contrato deduce `1.3%` del saldo del escrow; la mitad (`0.65%`) corresponde al huésped y la otra mitad (`0.65%`) corresponde al anfitrión. Como el contrato paga al huésped neto del `1.3%` completo, RentTrust le adelanta off-chain el `0.65%` del anfitrión (`guestTopUp`) y lo registra como cuenta por cobrar al anfitrión. El payout al huésped es igual al neto del recibo.
 
 ---
 
@@ -32,8 +32,8 @@ Trustless Work v1 descuenta el `1.3%` total (`1.0%` plataforma + `0.3%` protocol
 
 | Escenario | Regla de devolución | División de fees | Tratamiento fiscal (CR) |
 | :--- | :--- | :--- | :--- |
-| **Cancelación ≥ 2 días (48h) antes del check-in** | **Se devuelve al huésped.** | 50% huésped / 50% anfitrión | Depósito reembolsable: **no sujeto a IVA** (fuera del hecho generador). |
-| **Cancelación ≤ 1 día (< 48h) antes del check-in** | **No se devuelve al huésped.** Se retiene como penalidad por cancelación tardía a favor del anfitrión. | 50% huésped / 50% anfitrión | Retención definitiva: **sujeta a 13% IVA**; el alojamiento debe emitir factura electrónica por el monto retenido. |
+| **Cancelación del huésped con 48 horas o más antes del check-in, o cancelación del anfitrión/mediación en cualquier momento** | **Se devuelve al huésped.** | 50% huésped / 50% anfitrión | Depósito reembolsable: **no sujeto a IVA** (fuera del hecho generador). |
+| **Cancelación del huésped con menos de 48 horas antes del check-in** | **No se devuelve al huésped.** Se retiene como penalidad por cancelación tardía a favor del anfitrión. | 50% huésped / 50% anfitrión | Retención definitiva: **sujeta a 13% IVA**; el alojamiento debe emitir factura electrónica por el monto retenido. |
 | **Auto-release (sin reclamo al vencer ventana)** | Se libera automáticamente al huésped. | 50% huésped / 50% anfitrión | **No sujeto a IVA.** |
 | **Reclamo aceptado por el huésped** | Se paga el monto reclamado al anfitrión y el remanente al huésped. | **50% huésped / 50% anfitrión siempre** (no proporcional) | Monto devuelto: no sujeto a IVA. Monto retenido por el alojamiento: sujeto a factura electrónica / IVA según concepto. |
 | **Disputa resuelta por mediador** | Se ejecuta el split determinado por el mediador. | **50% huésped / 50% anfitrión siempre** | Igual que reclamo aceptado. |
@@ -115,12 +115,12 @@ Cuando un huésped paga con tarjeta y abre un contracargo ante su banco emisor:
   - **Verificación de cuadre:** `$396.75 + $96.75 + $6.50 = $500.00` (cuadra exacto al centavo).
 
 ### Ejemplo 4: Cancelación antes del check-in (`₡250,000 CRC`, SINPE)
-- **Caso A — Cancela 3 días antes del check-in (≥ 2 días / ≥ 48h):**
+- **Caso A — Cancela 3 días antes del check-in (48 horas o más):**
   - **Reembolsable al huésped.**
   - Total fees (`1.3%`): `₡3,250` → 50/50 = `₡1,625` huésped / `₡1,625` anfitrión.
   - Si se liquidó en USDC y el tipo de cambio del momento varía, se convierte al **tipo de cambio vigente del día de devolución**.
   - IVA: **No sujeto a IVA.**
-- **Caso B — Cancela 1 día antes del check-in (≤ 1 día / < 48h):**
+- **Caso B — Cancela 1 día antes del check-in (menos de 48 horas, cancela el huésped):**
   - **No reembolsable al huésped.**
   - Monto retenido para el anfitrión: `₡250,000` bruto menos su parte de fees (`₡1,625`) y la parte del huésped (`₡1,625` deducidos on-chain = `₡246,750` neto on-chain).
   - IVA: **Sujeto a 13% IVA** (factura electrónica emitida por el alojamiento).

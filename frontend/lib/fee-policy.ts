@@ -3,6 +3,8 @@ import { computeEscrowFees, type EscrowFeeBreakdown } from "./escrow-fees.ts";
 const MICRO = 1_000_000;
 const round6 = (n: number) => Math.round(n * MICRO) / MICRO;
 const roundCents = (n: number) => Math.round(n * 100) / 100;
+const floor6 = (n: number) => Math.floor(Math.round(n * MICRO * 1e3) / 1e3) / MICRO;
+const ceil6 = (n: number) => Math.ceil(Math.round(n * MICRO * 1e3) / 1e3) / MICRO;
 
 export const DEFAULT_PLATFORM_FEE_PERCENT = 1;
 export const CANCELLATION_REFUND_MIN_DAYS = 2;
@@ -45,6 +47,29 @@ export interface PolicySettlementBreakdown {
   guestFeeReceivable: number;
   fxNotice: string;
 }
+
+export interface OnChainPolicySplit {
+  policy: PolicySettlementBreakdown;
+  /** Post-fee amount the escrow contract pays out in total. */
+  distributable: number;
+  /** Gross on-chain allocations; they sum the escrow balance exactly (fees are deducted on-chain). */
+  hostDistribution: number;
+  guestDistribution: number;
+  /** What each party actually receives from the escrow contract after on-chain fees. */
+  hostNet: number;
+  guestNet: number;
+  /** Amount RentTrust advances off-chain so each party receives its 50/50 policy net. */
+  hostTopUp: number;
+  guestTopUp: number;
+  /** Total each party is paid (escrow net + RentTrust advance) — equals the policy net shown on receipts. */
+  hostPayoutAmount: number;
+  guestPayoutAmount: number;
+  /** Fee share RentTrust advanced and must collect from each party. */
+  hostFeeReceivable: number;
+  guestFeeReceivable: number;
+}
+
+export type CancellationActorRole = "GUEST" | "HOST" | "ADMIN_MEDIATOR";
 
 export interface CancellationPolicyResult {
   refundable: boolean;
@@ -126,17 +151,88 @@ export function computePolicySettlement(input: {
 }
 
 /**
+ * Maps the 50/50 policy onto an escrow resolution.
+ *
+ * Trustless Work deducts fees on-chain in proportion to each gross allocation, so the allocations are
+ * chosen to make each party's on-chain net match its 50/50 policy net. When a party's gross is smaller
+ * than its fee share (e.g. a full release leaves the host with nothing), the escrow cannot cover the
+ * other party's 50/50 net: RentTrust advances that shortfall off-chain and records a receivable
+ * against the party whose fee share was not covered.
+ */
+export function computeOnChainPolicySplit(input: {
+  balance: number;
+  depositGross: number;
+  hostGross: number;
+  platformFeePercent: number;
+}): OnChainPolicySplit {
+  if (!(input.depositGross > 0)) throw new Error("Deposit amount must be greater than zero.");
+  if (input.hostGross < 0 || input.hostGross > input.depositGross) throw new Error("Host share must be between 0 and the deposit amount.");
+  if (!(input.balance > 0)) throw new Error("Escrow balance must be greater than zero.");
+
+  const policy = computePolicySettlement({
+    depositGross: input.depositGross,
+    retainedGross: input.hostGross,
+    platformFeePercent: input.platformFeePercent,
+  });
+  const { net: distributable } = computeEscrowFees(input.balance, input.platformFeePercent);
+
+  // On-chain targets: each party's policy net minus the counterpart's uncovered fee share.
+  const hostTarget = Math.max(0, policy.hostNet - policy.guestFeeReceivable);
+  const guestTarget = Math.max(0, policy.guestNet - policy.hostFeeReceivable);
+  const totalTarget = hostTarget + guestTarget;
+  // Rounded up so the on-chain net (floored) lands exactly on the 6-decimal target instead of 1 micro below.
+  const hostDistribution = totalTarget > 0 ? Math.min(input.balance, ceil6((input.balance * hostTarget) / totalTarget)) : 0;
+  // Allocations must sum the balance exactly at Stellar's 7-decimal precision; the guest absorbs the remainder.
+  const guestDistribution = Math.round((input.balance - hostDistribution) * 1e7) / 1e7;
+  const hostNet = floor6((distributable * hostDistribution) / input.balance);
+  const guestNet = floor6(distributable - hostNet);
+
+  const hostTopUp = policy.guestFeeReceivable;
+  const guestTopUp = policy.hostFeeReceivable;
+  return {
+    policy,
+    distributable,
+    hostDistribution,
+    guestDistribution,
+    hostNet,
+    guestNet,
+    hostTopUp,
+    guestTopUp,
+    hostPayoutAmount: round6(hostNet + hostTopUp),
+    guestPayoutAmount: round6(guestNet + guestTopUp),
+    hostFeeReceivable: policy.hostFeeReceivable,
+    guestFeeReceivable: policy.guestFeeReceivable,
+  };
+}
+
+/**
  * Evaluates pre-check-in cancellation eligibility:
- * - >= 2 days (48h) before check-in: refundable to guest (not subject to IVA).
- * - <= 1 day (< 48h) before check-in: non-refundable, forfeited to host (subject to 13% IVA in CR).
+ * - Cancelled by the host or a mediator: always refundable to the guest.
+ * - Cancelled by the guest 48 hours or more before check-in: refundable to the guest (not subject to IVA).
+ * - Cancelled by the guest less than 48 hours before check-in: non-refundable, forfeited to the host
+ *   (subject to 13% IVA in CR).
  */
 export function evaluateCancellationPolicy(input: {
   checkInAt: Date | string;
+  cancelledBy: CancellationActorRole;
   now?: Date;
 }): CancellationPolicyResult {
   const checkInDate = input.checkInAt instanceof Date ? input.checkInAt : new Date(input.checkInAt);
+  if (Number.isNaN(checkInDate.getTime())) throw new Error("Invalid check-in date.");
   const now = input.now ?? new Date();
   const hoursUntilCheckIn = (checkInDate.getTime() - now.getTime()) / 3_600_000;
+
+  if (input.cancelledBy !== "GUEST") {
+    return {
+      refundable: true,
+      minDaysBeforeCheckIn: CANCELLATION_REFUND_MIN_DAYS,
+      hoursUntilCheckIn,
+      recipient: "GUEST",
+      ivaApplicable: false,
+      reason: "Cancelación por el anfitrión o la mediación: depósito reembolsable al huésped (fees 50/50).",
+    };
+  }
+
   const refundable = hoursUntilCheckIn >= CANCELLATION_REFUND_MIN_HOURS;
 
   return {
@@ -146,7 +242,7 @@ export function evaluateCancellationPolicy(input: {
     recipient: refundable ? "GUEST" : "HOST",
     ivaApplicable: !refundable,
     reason: refundable
-      ? "Cancelación con 2 o más días de anticipación: depósito reembolsable al huésped (fees 50/50)."
-      : "Cancelación con 1 día o menos de anticipación: depósito no reembolsable, retenido a favor del anfitrión (sujeto a 13% IVA).",
+      ? "Cancelación del huésped con 48 horas o más de anticipación: depósito reembolsable al huésped (fees 50/50)."
+      : "Cancelación del huésped con menos de 48 horas de anticipación: depósito no reembolsable, retenido a favor del anfitrión (sujeto a 13% IVA).",
   };
 }

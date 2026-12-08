@@ -43,17 +43,18 @@ test("ACCEPT opens the dispute as the guest, resolves with gross distributions s
     ["startDispute", tw.userKey("g_1").publicKey()],
     ["resolveDispute", tw.platform.disputeResolver.publicKey()],
   ]);
-  // Balance 200: distributions are gross (65/135, sum 200); fees are deducted on-chain.
+  // Balance 200, claim 65: fees 2.6 split 1.3/1.3 (50/50), so nets are 63.7/133.7. Gross allocations
+  // are scaled so the proportional on-chain fee deduction lands on those nets; they still sum 200.
   const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
   assert.deepEqual(resolve.distributions, [
-    { address: tw.userKey("h_1").publicKey(), amount: 65 },
-    { address: tw.userKey("g_1").publicKey(), amount: 135 },
+    { address: tw.userKey("h_1").publicKey(), amount: 64.539008 },
+    { address: tw.userKey("g_1").publicKey(), amount: 135.460992 },
   ]);
   assert.equal(Math.round((resolve.distributions as Array<{ amount: number }>).reduce((a, d) => a + d.amount, 0) * 1e6) / 1e6, 200);
   assert.equal(res.claim.status, "RESOLVED_SPLIT");
   assert.match(String(escrow.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(escrow.feesWithheldAmount, 2.6);
-  assert.deepEqual(payouts, [{ amountUsd: 133.245, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
+  assert.deepEqual(payouts, [{ amountUsd: 133.7, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "CLAIM_ACCEPTED_SPLIT" });
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(notifications, [{ to: "host@test.com", template: "CLAIM_ACCEPTED_BY_GUEST" }]);

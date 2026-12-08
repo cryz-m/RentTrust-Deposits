@@ -52,10 +52,11 @@ test("approveAndReleaseDeposit: host approves, platform release signer releases,
   assert.deepEqual(tw.calls.find((c) => c.path.endsWith("/approve-milestone"))!.body, { contractId: "CESCROWTEST", milestoneIndex: "0", approver: tw.userKey("host_1").publicKey() });
   assert.deepEqual(tw.calls.find((c) => c.path.endsWith("/release-funds"))!.body, { contractId: "CESCROWTEST", releaseSigner: tw.platform.releaseSigner.publicKey() });
 
-  // 250 gross - 1% platform (2.5) - 0.3% Trustless Work (0.75) = 246.75 net to the guest.
+  // 250 gross - 1% platform (2.5) - 0.3% Trustless Work (0.75) = 246.75 net from the escrow. Under the
+  // 50/50 policy the host owes half the fees (1.625): RentTrust advances it, so the guest is paid 248.375.
   assert.equal(res.escrow.releasedToGuestAmount, 246.75);
   assert.equal(res.escrow.feesWithheldAmount, 3.25);
-  assert.deepEqual(payouts, [{ amountUsd: 246.75, destinationPublicKey: tw.userKey("guest_1").publicKey() }]);
+  assert.deepEqual(payouts, [{ amountUsd: 248.375, destinationPublicKey: tw.userKey("guest_1").publicKey() }]);
   assert.match(String(res.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(res.escrow.releaseTxHash, res.releaseTxHash);
   assert.ok(res.escrow.resolvedAt instanceof Date);

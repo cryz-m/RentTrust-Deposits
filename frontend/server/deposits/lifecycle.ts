@@ -1,7 +1,7 @@
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import type { EscrowFeeBreakdown } from "../../lib/escrow-fees.ts";
+import { computeEscrowFees, type EscrowFeeBreakdown } from "../../lib/escrow-fees.ts";
 import {
-  computePolicySettlement,
+  CANCELLATION_REFUND_MIN_DAYS,
   evaluateCancellationPolicy,
   type CancellationPolicyResult,
 } from "../../lib/fee-policy.ts";
@@ -73,17 +73,25 @@ export async function cancelDepositBeforeCheckIn(
   let approveTxHash: string | null = null;
   let payout: unknown = null;
   let fees: EscrowFeeBreakdown | null = null;
-  const cancellationPolicy: CancellationPolicyResult = deposit.checkInAt
-    ? evaluateCancellationPolicy({ checkInAt: deposit.checkInAt, now })
-    : {
-        refundable: true,
-        minDaysBeforeCheckIn: 2,
-        hoursUntilCheckIn: 48,
-        recipient: "GUEST",
-        ivaApplicable: false,
-        reason: "Cancelación antes del check-in: depósito reembolsable al huésped (fees 50/50).",
-      };
+  const cancelledBy = actorRole === "GUEST" || actorRole === "HOST" ? actorRole : "ADMIN_MEDIATOR";
+  let cancellationPolicy: CancellationPolicyResult;
+  try {
+    cancellationPolicy = deposit.checkInAt
+      ? evaluateCancellationPolicy({ checkInAt: deposit.checkInAt, cancelledBy, now })
+      : {
+          refundable: true,
+          minDaysBeforeCheckIn: CANCELLATION_REFUND_MIN_DAYS,
+          hoursUntilCheckIn: Number.POSITIVE_INFINITY,
+          recipient: "GUEST",
+          ivaApplicable: false,
+          reason: "Cancelación antes del check-in: depósito reembolsable al huésped (fees 50/50).",
+        };
+  } catch {
+    // Fail closed: an unreadable check-in date must never forfeit the guest's deposit.
+    throw new EscrowServiceError("Deposit has an invalid check-in date; cancellation needs manual review.", 409);
+  }
   let refunded = cancellationPolicy.refundable;
+  let settlementMetadata: Record<string, unknown> = {};
 
   if (deposit.status === "FUNDED" && escrow) {
     await assertReleaseAllowed(
@@ -109,6 +117,7 @@ export async function cancelDepositBeforeCheckIn(
       releaseTxHash = released.releaseTxHash;
       payout = released.payout;
       fees = released.fees;
+      settlementMetadata = { guestTopUp: released.guestTopUp, guestPayoutAmount: released.guestPayoutAmount, hostFeeReceivable: released.hostFeeReceivable };
       escrow = await db.escrowRecord!.update({
         where: { id: escrow.id },
         data: {
@@ -119,8 +128,9 @@ export async function cancelDepositBeforeCheckIn(
         },
       });
     } else {
+      // Only a guest cancellation can be non-refundable, so the guest (the canceller) opens the dispute.
+      if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked to forfeit a deposit.", 409);
       const depositGross = Number(deposit.amount);
-      const opener = deposit.guest ?? deposit.host;
       const split = await resolveEscrowSplit(
         {
           depositId: deposit.id,
@@ -128,25 +138,25 @@ export async function cancelDepositBeforeCheckIn(
           depositGross,
           hostGross: depositGross,
           host: deposit.host,
-          guest: opener,
+          guest: deposit.guest,
           alreadyDisputed: false,
-          opener,
+          opener: deposit.guest,
         },
         tx,
       );
       releaseTxHash = split.resolveTxHash;
-      const settlement = computePolicySettlement({
-        depositGross,
-        retainedGross: depositGross,
-        platformFeePercent: tx.trustlessWork.platformFeePercent,
-        method: paymentMethod,
-      });
-      fees = settlement.escrowFees;
+      fees = computeEscrowFees(depositGross, tx.trustlessWork.platformFeePercent);
+      settlementMetadata = {
+        hostTopUp: split.hostTopUp,
+        hostPayoutAmount: split.hostPayoutAmount,
+        guestFeeReceivable: split.guestFeeReceivable,
+        feesWithheld: split.feesWithheld,
+      };
       payout =
-        split.hostNet > 0
+        split.hostPayoutAmount > 0
           ? await rail.initiatePayout({
               depositRequestId: deposit.id,
-              amountUsd: split.hostNet,
+              amountUsd: split.hostPayoutAmount,
               method: paymentMethod,
               destinationPublicKey: split.hostAddress,
               beneficiaryReference: deposit.host.email,
@@ -174,6 +184,8 @@ export async function cancelDepositBeforeCheckIn(
       refundable: cancellationPolicy.refundable,
       recipient: cancellationPolicy.recipient,
       ivaApplicable: cancellationPolicy.ivaApplicable,
+      cancelledBy,
+      ...settlementMetadata,
       ...(escrow ? { contractId: escrow.contractId, approveTxHash, releaseTxHash } : {}),
     },
   });

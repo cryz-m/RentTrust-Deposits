@@ -1,4 +1,4 @@
-import { splitDistributable } from "../../lib/escrow-fees.ts";
+import { computeOnChainPolicySplit } from "../../lib/fee-policy.ts";
 import type { Distribution } from "../../lib/trustless-work.ts";
 import { executeEscrowTx, type ResolvedEscrowTxDeps } from "./escrow-tx.ts";
 
@@ -9,7 +9,10 @@ type Party = { id: string; email: string };
  * 1. Opens the dispute (signed by `opener`) unless it is already open — resolve requires it.
  * 2. Reads the live escrow balance; v1 distributions must total the current (gross) balance.
  * 3. Resolves with a `{ address, amount }[]` array signed by the platform dispute resolver; fees are
- *    deducted on-chain from those gross allocations.
+ *    deducted on-chain from those gross allocations, which follow the 50/50 fee policy.
+ *
+ * `hostNet`/`guestNet` are what the escrow pays on-chain. `hostPayoutAmount`/`guestPayoutAmount` add the
+ * off-chain advance RentTrust makes when the escrow cannot cover a party's 50/50 net.
  */
 export async function resolveEscrowSplit(
   input: {
@@ -37,7 +40,7 @@ export async function resolveEscrowSplit(
   // Live escrows must fail closed: a missing or empty balance is unknown, never the gross amount.
   const balance = state.mode === "simulated" ? (state.balance ?? input.depositGross) : state.balance;
   if (balance == null || !(balance > 0)) throw new Error(`Escrow ${input.contractId} has no confirmed balance to distribute (mode: ${state.mode}).`);
-  const split = splitDistributable({ balance, platformFeePercent: tw.platformFeePercent, hostGross: input.hostGross, depositGross: input.depositGross });
+  const split = computeOnChainPolicySplit({ balance, platformFeePercent: tw.platformFeePercent, hostGross: input.hostGross, depositGross: input.depositGross });
 
   const hostAddress = await tx.ensureWallet(input.host.id, input.host.email);
   const guestAddress = await tx.ensureWallet(input.guest.id, input.guest.email);
@@ -60,6 +63,12 @@ export async function resolveEscrowSplit(
     guestNet: split.guestNet,
     hostDistribution: split.hostDistribution,
     guestDistribution: split.guestDistribution,
+    hostTopUp: split.hostTopUp,
+    guestTopUp: split.guestTopUp,
+    hostPayoutAmount: split.hostPayoutAmount,
+    guestPayoutAmount: split.guestPayoutAmount,
+    hostFeeReceivable: split.hostFeeReceivable,
+    guestFeeReceivable: split.guestFeeReceivable,
     feesWithheld: Math.round((balance - split.distributable) * 1e6) / 1e6,
   };
 }

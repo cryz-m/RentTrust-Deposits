@@ -32,18 +32,18 @@ test("resolves valid split, initiates host and guest payouts, and transitions to
   tw.state.disputed = true;
   const res = await resolveDisputeSplit({ depositRequestId: "dep_1", mediatorId: "m_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 50, guestAmount: 150, justification: "Partial cleaning fee" }, deps);
   assert.deepEqual(tw.sent.map((t) => [t.operation, t.source]), [["resolveDispute", tw.platform.disputeResolver.publicKey()]]);
-  // Balance 200: on-chain distributions are gross (50/150, sum 200); payouts stay net.
+  // Balance 200: gross distributions sum 200 and are scaled so each net carries 50% of the 2.6 fees.
   const resolve = tw.calls.find((c) => c.path.endsWith("/resolve-dispute"))!.body;
   assert.deepEqual(resolve.distributions, [
-    { address: tw.userKey("h_1").publicKey(), amount: 50 },
-    { address: tw.userKey("g_1").publicKey(), amount: 150 },
+    { address: tw.userKey("h_1").publicKey(), amount: 49.341439 },
+    { address: tw.userKey("g_1").publicKey(), amount: 150.658561 },
   ]);
   assert.match(String(res.releaseTxHash), /^[a-f0-9]{64}$/);
   assert.equal(escrow.releaseTxHash, res.releaseTxHash);
   assert.equal(escrow.feesWithheldAmount, 2.6);
   assert.equal(claim.status, "RESOLVED_SPLIT");
-  // 197.4 distributable split 25% / 75%.
-  assert.deepEqual(payouts, [{ amountUsd: 49.35, destinationPublicKey: tw.userKey("h_1").publicKey() }, { amountUsd: 148.05, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
+  // 197.4 distributable; fees split 1.3/1.3: 50 - 1.3 and 150 - 1.3.
+  assert.deepEqual(payouts, [{ amountUsd: 48.7, destinationPublicKey: tw.userKey("h_1").publicKey() }, { amountUsd: 148.7, destinationPublicKey: tw.userKey("g_1").publicKey() }]);
   assert.deepEqual(transitions[0], { toStatus: "RESOLVED_SPLIT", eventType: "DISPUTE_RESOLVED_SPLIT" });
 });
 

@@ -86,9 +86,9 @@ test("Scenario 3: Fund -> Partial claim with evidence -> Guest accepts -> RESOLV
 
   const accepted = await respondToPartialClaim({ depositRequestId: depositId, actorId: "guest_1", actorRole: "GUEST", action: "ACCEPT" }, deps);
   assert.equal((accepted.deposit as { status: string }).status, "RESOLVED_SPLIT");
-  // 394.8 distributable, split 120/280 of the gross.
-  assert.equal(accepted.escrow?.releasedToHostAmount, 118.44);
-  assert.equal(accepted.escrow?.releasedToGuestAmount, 276.36);
+  // 394.8 distributable; fees 5.2 split 2.6/2.6 (50/50): 120 - 2.6 and 280 - 2.6.
+  assert.equal(accepted.escrow?.releasedToHostAmount, 117.4);
+  assert.equal(accepted.escrow?.releasedToGuestAmount, 277.4);
   assert.equal(accepted.escrow?.feesWithheldAmount, 5.2);
   assert.ok(accepted.escrow?.releaseTxHash);
 });
@@ -105,9 +105,9 @@ test("Scenario 4: Fund -> Partial claim -> Guest disputes -> Mediator resolves s
 
   const resolved = await resolveDisputeSplit({ depositRequestId: depositId, mediatorId: "med_1", mediatorRole: "ADMIN_MEDIATOR", hostAmount: 75, guestAmount: 425, justification: "Shared responsibility for lockbox" }, deps);
   assert.equal((resolved.deposit as { status: string }).status, "RESOLVED_SPLIT");
-  // 493.5 distributable, split 75/425 of the gross.
-  assert.equal(resolved.escrow.releasedToHostAmount, 74.025);
-  assert.equal(resolved.escrow.releasedToGuestAmount, 419.475);
+  // 493.5 distributable; fees 6.5 split 3.25/3.25 (50/50): 75 - 3.25 and 425 - 3.25.
+  assert.equal(resolved.escrow.releasedToHostAmount, 71.75);
+  assert.equal(resolved.escrow.releasedToGuestAmount, 421.75);
   assert.equal(resolved.escrow.feesWithheldAmount, 6.5);
   assert.ok(resolved.releaseTxHash);
   assert.ok(store.audits.some((a) => a.depositRequestId === depositId && a.eventType === "DISPUTE_RESOLVED_SPLIT"));

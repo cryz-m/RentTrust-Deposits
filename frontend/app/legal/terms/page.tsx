@@ -30,8 +30,9 @@ export default function LegalTermsPage() {
           </p>
           <p>
             Si el anfitrión no presenta un reclamo documentado dentro de la ventana de revisión acordada, el depósito se libera automáticamente descontando
-            únicamente la porción de comisiones informada previamente (50/50). En cancelaciones previas al check-in, el depósito es reembolsable con 2 o más
-            días de anticipación; con 1 día o menos no es reembolsable y se retiene a favor del anfitrión (sujeto a 13% de IVA).
+            únicamente la porción de comisiones informada previamente (50/50). En cancelaciones previas al check-in, el depósito es reembolsable si el huésped
+            cancela con 48 horas o más de anticipación, o si cancela el anfitrión; si el huésped cancela con menos de 48 horas, no es reembolsable y se
+            retiene a favor del anfitrión (sujeto a 13% de IVA).
           </p>
         </section>
 
