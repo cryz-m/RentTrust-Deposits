@@ -76,7 +76,7 @@ test("funding is blocked while a long stay review is pending and after rejection
     ...tw.deps,
     platformAddress: tw.platformAddress,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: {
         upsert: async ({ create }) => ({ id: "esc_1", ...create }) as never,
         update: async ({ data }) => Object.assign(deposit.escrowRecord!, data),

@@ -269,6 +269,17 @@ model DepositRequest {
   releasedAt            DateTime?
   cancelledAt           DateTime?
   notes                 String?
+  // In-flight escrow operation claim (server/deposits/escrow-operation.ts).
+  // The signed transaction hash is stored before submission so a retry can
+  // check Horizon instead of submitting twice.
+  escrowOperation          String?
+  escrowOperationStartedAt DateTime?
+  escrowOperationTxHash    String?
+  // JSON `{ [step]: hash }`: the signed hash of every transaction of a multi-step operation
+  // (approve + release, start + resolve dispute), so a retry skips the steps that landed.
+  escrowOperationSteps     String?
+  // Opaque per-claim fence: a taken-over attempt cannot clear or overwrite it.
+  escrowOperationToken     String?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
 
@@ -294,6 +305,7 @@ model DepositRequest {
   @@index([guestEmail])
   @@index([assignedMediatorId])
   @@index([publicSlugExpiresAt])
+  @@index([escrowOperation, escrowOperationStartedAt])
 }
 
 model EscrowRecord {
