@@ -646,8 +646,27 @@ test("health degrades when a deployed non-production build refuses its integrati
     STELLAR_SPONSOR_SECRET_KEY: sponsor.secret(),
     TRUSTLESS_WORK_RELEASE_SIGNER_SECRET: releaseSigner.secret(),
     TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: disputeResolver.secret(),
+    // NODE_ENV=production is a strict environment: role separation requires an
+    // explicit platform address distinct from disputeResolver (#79).
+    TRUSTLESS_WORK_PLATFORM_ADDRESS: Keypair.random().publicKey(),
   });
+  assert.equal(readyStaging.checks.platformRoles.ok, true);
   assert.equal(readyStaging.status, "ok");
+
+  const stagingWithoutPlatformAddress = getHealthStatus({
+    NODE_ENV: "production",
+    APP_ENV: "staging",
+    PAYMENT_RAIL_MODE: "mock",
+    TRUSTLESS_WORK_API_KEY: "tw_staging_key",
+    EMBEDDED_WALLET_PROVIDER: "privy",
+    EMBEDDED_WALLET_APP_ID: "privy-app",
+    EMBEDDED_WALLET_APP_SECRET: "privy-secret",
+    STELLAR_SPONSOR_SECRET_KEY: sponsor.secret(),
+    TRUSTLESS_WORK_RELEASE_SIGNER_SECRET: releaseSigner.secret(),
+    TRUSTLESS_WORK_DISPUTE_RESOLVER_SECRET: disputeResolver.secret(),
+  });
+  assert.equal(stagingWithoutPlatformAddress.checks.platformRoles.ok, false);
+  assert.equal(stagingWithoutPlatformAddress.status, "degraded");
   assert.ok(readyStaging.missingConfiguration.length > 0);
 });
 

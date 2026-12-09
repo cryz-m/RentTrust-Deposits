@@ -16,6 +16,7 @@ import { PaymentRailConfigurationError } from "../payments/rail-provider.ts";
 import { getPlatformAddress } from "../stellar/platform-keys.ts";
 import { StellarConfigurationError } from "../stellar/sponsor.ts";
 import { getUsdcAsset } from "../stellar/transactions.ts";
+import { UserSigningAuthorizationError } from "../wallet/embedded-wallet.ts";
 import { claimEscrowOperation, type EscrowOperationDeps } from "./escrow-operation.ts";
 import { executeEscrowTx, resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -37,6 +38,7 @@ export function getEscrowErrorStatus(error: unknown): { status: number; message:
   if (error instanceof UnsupportedEscrowCurrencyError) return { status: error.status, message: error.message };
   if (error instanceof DepositHoldError) return { status: error.status, message: error.message };
   if (error instanceof InvalidDepositTransitionError) return { status: 409, message: error.message };
+  if (error instanceof UserSigningAuthorizationError) return { status: error.status, message: error.message };
   if (error instanceof StellarConfigurationError) return { status: 503, message: error.message };
   if (error instanceof PaymentRailConfigurationError) return { status: 503, message: error.message };
   if (error instanceof TrustlessWorkApiError) return { status: error.status >= 400 && error.status < 500 ? error.status : 500, message: error.message };

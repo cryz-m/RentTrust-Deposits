@@ -1,4 +1,10 @@
 import { isProductionOrMainnet } from "./compliance/screening.ts";
+import { assertDistinctPlatformRoles } from "./stellar/platform-keys.ts";
+import {
+  getEmbeddedWalletProvider,
+  getUserWalletSigningMode,
+  type UserWalletSigningMode,
+} from "./wallet/embedded-wallet.ts";
 import {
   checkPlatformUsdcTrustline,
   findProductionConfigProblems,
@@ -7,8 +13,44 @@ import {
   type TrustlineCheck,
 } from "./config/runtime-config.ts";
 
+export interface StartupChecks {
+  platformRoles: { ok: boolean; error?: string };
+  embeddedWallet: { ok: boolean; signingMode?: UserWalletSigningMode; error?: string };
+}
+
+/**
+ * Validates platform key separation and embedded wallet configuration.
+ * Throws immediately on misconfiguration so startup/preflight checks fail closed.
+ */
+export function validateStartupConfiguration(
+  env: Record<string, string | undefined> = process.env,
+): { signingMode: UserWalletSigningMode } {
+  assertDistinctPlatformRoles(env);
+  getEmbeddedWalletProvider(env);
+  return { signingMode: getUserWalletSigningMode(env) };
+}
+
+function getStartupChecks(env: Record<string, string | undefined>): StartupChecks {
+  let platformRoles: StartupChecks["platformRoles"] = { ok: true };
+  try {
+    assertDistinctPlatformRoles(env);
+  } catch (error) {
+    platformRoles = { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  let embeddedWallet: StartupChecks["embeddedWallet"] = { ok: true };
+  try {
+    getEmbeddedWalletProvider(env);
+    embeddedWallet = { ok: true, signingMode: getUserWalletSigningMode(env) };
+  } catch (error) {
+    embeddedWallet = { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  return { platformRoles, embeddedWallet };
+}
+
 export interface HealthStatus {
   status: "ok" | "degraded";
+  /** Platform role separation and embedded wallet checks. Never contains secret values. */
+  checks: StartupChecks;
   service: string;
   environment: string;
   stellarNetwork: string;
@@ -30,6 +72,8 @@ export function getHealthStatus(
 ): HealthStatus {
   const modes = getRuntimeModes(env);
   const missingConfiguration = findProductionConfigProblems(env);
+  const checks = getStartupChecks(env);
+  const startupChecksFailed = !checks.platformRoles.ok || !checks.embeddedWallet.ok;
   // "not-configured" means the code refuses its dev fallback (deployed staging
   // included), so those integrations are unusable even though production is
   // false. Simulated modes are intentional outside production and stay "ok".
@@ -42,7 +86,9 @@ export function getHealthStatus(
   ].filter((mode): mode is string => mode !== null);
   return {
     status:
-      refusedFallbacks.length > 0 || (isProductionOrMainnet(env) && missingConfiguration.length > 0)
+      startupChecksFailed ||
+      refusedFallbacks.length > 0 ||
+      (isProductionOrMainnet(env) && missingConfiguration.length > 0)
         ? "degraded"
         : "ok",
     service: "renttrust-deposits",
@@ -51,6 +97,7 @@ export function getHealthStatus(
     timestamp: now.toISOString(),
     uptimeSeconds: Math.floor(process.uptime()),
     modes,
+    checks,
     configured: missingConfiguration.length === 0,
     missingConfiguration,
   };
