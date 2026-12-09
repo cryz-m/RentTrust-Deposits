@@ -1,5 +1,9 @@
 import { InvalidDepositTransitionError, type DepositStatus } from "../../lib/deposit-state-machine.ts";
 import {
+  assertSupportedEscrowCurrency,
+  UnsupportedEscrowCurrencyError,
+} from "../../lib/escrow-currency.ts";
+import {
   evaluatePropertyOnboarding,
   formatOnboardingBlockers,
   type OnboardingPropertySnapshot,
@@ -30,6 +34,7 @@ export class EscrowServiceError extends Error {
 
 export function getEscrowErrorStatus(error: unknown): { status: number; message: string } {
   if (error instanceof EscrowServiceError) return { status: error.status, message: error.message };
+  if (error instanceof UnsupportedEscrowCurrencyError) return { status: error.status, message: error.message };
   if (error instanceof DepositHoldError) return { status: error.status, message: error.message };
   if (error instanceof InvalidDepositTransitionError) return { status: 409, message: error.message };
   if (error instanceof StellarConfigurationError) return { status: 503, message: error.message };
@@ -84,6 +89,17 @@ async function resolveCtx(depositRequestId: string, actorId: string, actorRole: 
   };
 }
 
+function assertDepositCurrencySupported(deposit: DepositWithRelations): void {
+  try {
+    assertSupportedEscrowCurrency(deposit.currency);
+  } catch (error) {
+    throw new EscrowServiceError(
+      error instanceof Error ? error.message : "Unsupported deposit currency.",
+      422,
+    );
+  }
+}
+
 function assertHostOnboardingReady(deposit: DepositWithRelations): void {
   const readiness = evaluatePropertyOnboarding(deposit.property ?? {});
   if (!readiness.ready) {
@@ -109,6 +125,7 @@ function assertStayReviewAllowsFunding(deposit: DepositWithRelations): void {
 export async function deployDepositEscrow({ depositRequestId, actorId, actorRole }: EscrowActionActor, deps?: EscrowDeps) {
   const { db, deposit, tx, platformAddress, transitionStatus } = await resolveCtx(depositRequestId, actorId, actorRole, deps);
   if (deposit.status !== "DRAFT" && deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Cannot deploy escrow for deposit in status ${deposit.status}.`, 409);
+  assertDepositCurrencySupported(deposit);
   if (!deposit.guest) throw new EscrowServiceError("Guest account must be linked before deploying escrow.", 400);
   assertHostOnboardingReady(deposit);
   assertStayReviewAllowsFunding(deposit);
@@ -185,6 +202,7 @@ export async function fundDepositEscrow({ depositRequestId, actorId, actorRole }
   if (!deposit.guestId || !deposit.guest) throw new EscrowServiceError("Guest account must be linked before funding escrow.", 400);
   if (deposit.guestId !== actorId) throw new EscrowServiceError("Only the linked guest can fund the escrow.", 403);
   if (deposit.status !== "PENDING_FUND") throw new EscrowServiceError(`Deposit must be PENDING_FUND to fund (current: ${deposit.status}).`, 409);
+  assertDepositCurrencySupported(deposit);
   const consent = await db.auditEvent.findFirst({ where: { depositRequestId: deposit.id, eventType: "TERMS_ACCEPTED" } });
   if (!consent) throw new EscrowServiceError("Guest must accept terms before funding", 400);
   assertHostOnboardingReady(deposit);

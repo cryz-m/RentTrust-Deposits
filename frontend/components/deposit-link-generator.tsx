@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { isSupportedEscrowCurrency, SUPPORTED_ESCROW_CURRENCY } from "@/lib/escrow-currency";
 import type { PropertyDto } from "@/server/properties/service";
 
 interface CreatedDeposit {
@@ -128,6 +129,11 @@ export function DepositLinkGenerator() {
   const isFunded =
     created && created.deposit.status !== "PENDING_FUND" && created.deposit.status !== "DRAFT";
   const selectedProperty = properties.find((property) => property.id === form.propertyId);
+  const selectedCurrency = selectedProperty?.currency ?? SUPPORTED_ESCROW_CURRENCY;
+  const isCrcProperty = selectedProperty?.currency === "CRC";
+  const currencySupported = selectedProperty
+    ? isSupportedEscrowCurrency(selectedProperty.currency)
+    : true;
   const onboardingReady = selectedProperty?.onboarding.ready ?? false;
   const waUrl = created
     ? `https://wa.me/?text=${encodeURIComponent(`Hola${form.guestName ? ` ${form.guestName}` : ""}, aquí tienes el link para completar tu depósito en garantía: ${created.publicUrl}`)}`
@@ -154,6 +160,29 @@ export function DepositLinkGenerator() {
           >
             {error}
           </p>
+        )}
+        {selectedProperty && !currencySupported && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900"
+          >
+            <p className="font-semibold">
+              {isCrcProperty
+                ? "Esta propiedad usa colones (CRC) y no puede crear depósitos todavía."
+                : `Esta propiedad usa ${selectedCurrency} y los depósitos requieren ${SUPPORTED_ESCROW_CURRENCY}.`}
+            </p>
+            <p className="mt-1 text-xs">
+              {isCrcProperty
+                ? `Los depósitos en garantía actualmente requieren ${SUPPORTED_ESCROW_CURRENCY} hasta que la cotización FX esté habilitada.`
+                : `Cambia la moneda de la propiedad a ${SUPPORTED_ESCROW_CURRENCY} o selecciona otra propiedad habilitada para generar el depósito.`}
+            </p>
+            <Link
+              href="/dashboard/properties"
+              className="mt-2 inline-block text-xs font-medium underline"
+            >
+              Administrar propiedades
+            </Link>
+          </div>
         )}
         {selectedProperty && !onboardingReady && (
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-sm text-amber-900">
@@ -209,16 +238,24 @@ export function DepositLinkGenerator() {
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium text-slate-700">
-            Monto del depósito
-            <input
-              type="number"
-              min="1"
-              step="0.01"
-              className={INPUT}
-              value={form.amount}
-              onChange={(e) => field("amount")(e.target.value)}
-              required
-            />
+            Monto del depósito ({selectedCurrency})
+            <div className="mt-1.5 flex items-center gap-2">
+              <input
+                type="number"
+                min="1"
+                step="0.01"
+                className="min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20"
+                value={form.amount}
+                onChange={(e) => field("amount")(e.target.value)}
+                required
+              />
+              <span
+                aria-label={`Moneda del depósito: ${selectedCurrency}`}
+                className="inline-flex min-h-[44px] shrink-0 items-center rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700"
+              >
+                {selectedCurrency}
+              </span>
+            </div>
           </label>
           <label className="block text-sm font-medium text-slate-700">
             Código de reserva (opcional)
@@ -255,12 +292,18 @@ export function DepositLinkGenerator() {
           </label>
         </div>
         <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-          Estadías de 30 a 365 días requieren revisión manual. Las estadías mayores a 365 días
-          están bloqueadas por la Ley 7527.
+          Estadías de 30 a 365 días requieren revisión manual. Las estadías mayores a 365 días están
+          bloqueadas por la Ley 7527.
         </p>
         <button
           type="submit"
-          disabled={submitting || loadingProps || properties.length === 0 || !onboardingReady}
+          disabled={
+            submitting ||
+            loadingProps ||
+            properties.length === 0 ||
+            !onboardingReady ||
+            !currencySupported
+          }
           className="min-h-[44px] w-full rounded-xl bg-emerald-700 px-4 text-sm font-semibold text-white transition hover:bg-emerald-800 disabled:opacity-60"
         >
           {submitting ? "Generando link..." : "Generar link de depósito"}
