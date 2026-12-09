@@ -58,12 +58,22 @@ export function PublicFooter() {
                 Declaración de accesibilidad
               </Link>
             </li>
+            <li>
+              <a href="mailto:soporte@renttrust.app" className={linkClass}>
+                soporte@renttrust.app
+              </a>
+            </li>
           </ul>
         </nav>
       </div>
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
-        <span>© {year} RentTrust</span>
+        <span>
+          © {year} RentTrust Deposits ·{" "}
+          <Link href="/legal/privacy#contacto" className={linkClass}>
+            Contacto legal y privacidad
+          </Link>
+        </span>
         <div className="flex flex-wrap items-center gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />

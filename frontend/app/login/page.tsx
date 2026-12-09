@@ -2,6 +2,7 @@ import Link from "next/link";
 import { BrandMark } from "@/components/brand-mark";
 import { OtpLoginCard, type LoginRole } from "@/components/otp-login-card";
 import { SiteFooter } from "@/components/site-footer";
+import { sanitizeNextPath } from "@/lib/auth-redirect";
 
 const ERROR_MESSAGES: Record<string, string> = {
   google_not_configured: "El inicio de sesión con Google aún no está configurado en este entorno.",
@@ -17,10 +18,7 @@ export default async function LoginPage({
 }) {
   const params = await searchParams;
   const role: LoginRole = params.role === "HOST" ? "HOST" : "GUEST";
-  const nextPath =
-    params.next && params.next.startsWith("/") && !params.next.startsWith("//")
-      ? params.next
-      : "/dashboard";
+  const nextPath = sanitizeNextPath(params.next);
   const switchRoleHref = `/login?${new URLSearchParams({
     role: role === "HOST" ? "GUEST" : "HOST",
     next: nextPath,

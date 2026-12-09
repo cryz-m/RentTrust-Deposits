@@ -19,6 +19,8 @@ test("uploadEvidenceFile sends the signed checksum header and confirms the uploa
   const { fn, calls } = fakeFetch({ putStatus: 200, confirmStatus: 200 });
   assert.deepEqual(await uploadEvidenceFile(file, { depositRequestId: "dep_1", stage: "CHECKOUT_CLAIM" }, fn), { ok: true, evidenceId: "ev_1" });
   assert.equal((calls[1].init?.headers as Record<string, string>)["x-amz-checksum-sha256"], "abc=");
+  // The signed content-type must reach storage as a single value, not "a, a".
+  assert.equal(new Headers(calls[1].init?.headers).get("content-type"), "image/jpeg");
   assert.equal(calls[2].url, "/api/evidence/ev_1/confirm");
 });
 

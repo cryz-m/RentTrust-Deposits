@@ -8,7 +8,7 @@ import { getGuestClaimDeadline } from "./claim-response.ts";
 export { CLAIM_CATEGORIES, type ClaimCategory };
 const CLAIMABLE: readonly DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 
-type DepositRow = { id: string; hostId: string; assignedMediatorId?: string | null; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus };
+type DepositRow = { id: string; hostId: string; assignedMediatorId?: string | null; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus; escrowOperation?: string | null };
 type ClaimRow = { id: string; depositRequestId: string; proposedById: string; category?: ClaimCategory; claimedAmount: unknown; currency: string; reason: string; status: string };
 
 export interface ProposeClaimInput {
@@ -20,6 +20,7 @@ export interface ClaimDb {
   depositRequest: {
     findUnique(args: { where: { id: string } }): Promise<DepositRow | null>;
     update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<DepositRow>;
+    updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>;
   };
   evidenceFile: {
     findMany(args: { where: { id: { in: string[] }; depositRequestId: string; verifiedAt: { not: null } }; select: { id: boolean } }): Promise<Array<{ id: string }>>;
@@ -50,6 +51,7 @@ export async function proposePartialClaim(
       throw new EscrowServiceError("Forbidden.", 403);
     }
     if (!CLAIMABLE.includes(deposit.status)) throw new EscrowServiceError(`Cannot propose claim in status ${deposit.status}.`, 409);
+    if (deposit.escrowOperation) throw new EscrowServiceError(`Another escrow operation (${deposit.escrowOperation}) is in progress for this deposit.`, 409);
 
     const depositAmount = Number(deposit.amount);
     if (claimedAmount > depositAmount) throw new EscrowServiceError("Claimed amount cannot exceed deposit amount.", 400);
@@ -64,7 +66,20 @@ export async function proposePartialClaim(
       },
     });
     await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, data: { claimDisputeId: claim.id } });
-    const updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: { status: "CLAIM_PROPOSED", reviewDeadlineAt: getGuestClaimDeadline(new Date()) } });
+    const nextData = { status: "CLAIM_PROPOSED" as DepositStatus, reviewDeadlineAt: getGuestClaimDeadline(new Date()) };
+    let updatedDeposit: DepositRow;
+    if (db.depositRequest.updateMany) {
+      const claimed = await db.depositRequest.updateMany({
+        where: { id: deposit.id, status: { in: [deposit.status] }, escrowOperation: null },
+        data: nextData,
+      });
+      if (claimed.count !== 1) {
+        throw new EscrowServiceError("Cannot propose claim while an escrow operation is in progress or status changed.", 409);
+      }
+      updatedDeposit = { ...deposit, ...nextData };
+    } else {
+      updatedDeposit = await db.depositRequest.update({ where: { id: deposit.id }, data: nextData });
+    }
     await db.auditEvent.create({
       data: {
         depositRequestId: deposit.id, actorId, actorRole, eventType: "CLAIM_PROPOSED",

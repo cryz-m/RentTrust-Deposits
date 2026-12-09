@@ -12,6 +12,25 @@ import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { resolveDisputeSplit, type MediationDeps } from "../server/deposits/mediation.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
 
+// Same compare-and-swap contract the escrow operation claim expects from Prisma's updateMany.
+function claimUpdateMany(deposit: Record<string, unknown>) {
+  return async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+    if (where.id !== deposit.id) return { count: 0 };
+    for (const [key, expected] of Object.entries(where)) {
+      if (key === "id") continue;
+      if (key === "status") {
+        if (!(expected as { in: unknown[] }).in.includes(deposit.status)) return { count: 0 };
+        continue;
+      }
+      const actual = deposit[key] ?? null;
+      const same = expected instanceof Date && actual instanceof Date ? expected.getTime() === actual.getTime() : actual === expected;
+      if (!same) return { count: 0 };
+    }
+    Object.assign(deposit, data);
+    return { count: 1 };
+  };
+}
+
 const FORBIDDEN_IVA_LABEL = ["exenta", "de", "iva"].join(" ");
 
 test("custodyLabel uses 'no sujeta / fuera del hecho generador' and avoids legacy exempt wording", () => {
@@ -90,7 +109,7 @@ test("buildFiscalReceiptBreakdown produces category-specific invoiceNotice for a
   assert.match(String(keys.invoiceNotice), /asesor fiscal/i);
 });
 
-test("buildFiscalReceiptBreakdown separates platform fee subtotal and 13% IVA", () => {
+test("buildFiscalReceiptBreakdown splits escrow fees 50/50 and keeps the non-subject custody label", () => {
   const r = buildFiscalReceiptBreakdown({
     depositAmount: 250,
     retainedAmount: 75,
@@ -98,23 +117,19 @@ test("buildFiscalReceiptBreakdown separates platform fee subtotal and 13% IVA", 
     platformFeePercent: 1,
   });
   assert.equal(r.platformFee, 2.5);
-  assert.equal(r.platformFeeIvaRate, 0.13);
-  assert.equal(r.platformFeeSubtotal, 2.212389);
-  assert.equal(r.platformFeeIva, 0.287611);
-  assert.equal(
-    Math.round((r.platformFeeSubtotal + r.platformFeeIva) * 1e6) / 1e6,
-    2.5,
-  );
-  assert.match(r.summaryText, /IVA 13%/);
+  assert.equal(r.networkFee, 0.75);
+  assert.equal(r.guestFeeShare, 1.625);
+  assert.equal(r.hostFeeShare, 1.625);
+  assert.match(r.custodyLabel, /no sujeta/);
+  assert.match(r.summaryText, /Comisiones divididas 50\/50/);
 
   const noFees = buildFiscalReceiptBreakdown({
     depositAmount: 250,
     retainedAmount: 0,
     currency: "USDC",
   });
-  assert.equal(noFees.platformFeeSubtotal, 0);
-  assert.equal(noFees.platformFeeIva, 0);
-  assert.equal(noFees.platformFeeIvaRate, 0.13);
+  assert.equal(noFees.platformFee, 0);
+  assert.equal(noFees.networkFee, 0);
 });
 
 test("proposePartialClaim validates, defaults to DAMAGE, and persists category on ClaimDispute", async () => {
@@ -208,7 +223,7 @@ test("respondToPartialClaim passes claim.category into buildFiscalReceiptBreakdo
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: claimUpdateMany(deposit) },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async () => ({ count: 0 }) },
@@ -243,7 +258,7 @@ test("respondToPartialClaim passes claim.category into buildFiscalReceiptBreakdo
     const receipt = String(item.data?.receipt ?? "");
     assert.match(receipt, /Consumo extra/i);
     assert.match(receipt, /Hacienda/i);
-    assert.match(receipt, /IVA 13%/);
+    assert.match(receipt, /IVA del 13%/);
     assert.ok(!receipt.toLowerCase().includes(FORBIDDEN_IVA_LABEL));
   }
 });
@@ -286,7 +301,7 @@ test("resolveDisputeSplit remains consistent when claim carries category", async
   const deps: MediationDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit },
+      depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit, updateMany: claimUpdateMany(deposit) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       depositHold: { findMany: async () => [] },

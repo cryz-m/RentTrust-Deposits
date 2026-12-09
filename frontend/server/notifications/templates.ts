@@ -53,7 +53,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
       CHECKOUT_REVIEW_REMINDER: { subject: `Checkout review reminder — ${prop}`, heading: "Checkout Review Window", body: `The checkout review window for ${prop} is active. Approve release or submit a documented claim before the deadline.`, cta: "Review Checkout", path: "/dashboard" },
       CLAIM_PROPOSED: { subject: `Claim proposed on deposit (${claimAmt})`, heading: "Partial Claim Proposed", body: `A claim of ${claimAmt} was proposed${val(d, "reason") ? `: ${val(d, "reason")}` : "."} Review the evidence and respond.`, cta: "Review Claim", path: depositPath },
       CLAIM_ACCEPTED_BY_GUEST: { subject: `Guest accepted your claim (${claimAmt})`, heading: "Claim accepted", body: `The guest accepted the ${claimAmt} claim. The split was settled on-chain.`, cta: "View deposit", path: depositPath },
-      CLAIM_ACCEPTED_RECEIPT: { subject: `Claim accepted and settled (${claimAmt})`, heading: "Claim settlement receipt", body: `You accepted the ${claimAmt} claim. The deposit split was settled on-chain.`, cta: "View receipt", path: depositPath },
+      CLAIM_ACCEPTED_RECEIPT: { subject: `Claim settled — your receipt (${amt})`, heading: "Claim settled", body: `You accepted the ${claimAmt} claim. You received ${amt} from your deposit; the breakdown is below.`, cta: "View deposit", path: depositPath },
       CLAIM_DISPUTED_BY_GUEST: { subject: `Guest disputed your claim (${claimAmt})`, heading: "Claim sent to mediation", body: `The guest disputed the ${claimAmt} claim${val(d, "reason") ? `: "${val(d, "reason")}"` : "."} A mediator will review both sides.`, cta: "View deposit", path: depositPath },
       CLAIM_ESCALATED: { subject: `Claim escalated to mediation (${claimAmt})`, heading: "Claim escalated to mediation", body: `The guest did not respond to the ${claimAmt} claim within 48 hours, so it moved to mediation.`, cta: "View deposit", path: depositPath },
       DISPUTE_RESOLVED: { subject: `Dispute resolved — ${prop}`, heading: "Dispute Resolution Issued", body: `Mediation is complete (Host / Guest split: ${split}). Funds have been settled accordingly.`, cta: "View Resolution", path: depositPath },
@@ -72,7 +72,7 @@ function buildCopy(template: NotificationTemplate, locale: NotificationLocale, d
     CHECKOUT_REVIEW_REMINDER: { subject: `Recordatorio de revisión de salida — ${prop}`, heading: "Revisión de checkout pendiente", body: `La ventana de revisión para ${prop} está activa. Libera el depósito o registra un reclamo con evidencia antes del vencimiento.`, cta: "Revisar checkout", path: "/dashboard" },
     CLAIM_PROPOSED: { subject: `Reclamo propuesto sobre tu depósito (${claimAmt})`, heading: "Reclamo parcial propuesto", body: `Se propuso un reclamo por ${claimAmt}${val(d, "reason") ? `: ${val(d, "reason")}` : "."} Revisa la evidencia y responde.`, cta: "Revisar reclamo", path: depositPath },
     CLAIM_ACCEPTED_BY_GUEST: { subject: `El huésped aceptó tu reclamo (${claimAmt})`, heading: "Reclamo aceptado", body: `El huésped aceptó el reclamo por ${claimAmt}. La distribución se liquidó on-chain.`, cta: "Ver depósito", path: depositPath },
-    CLAIM_ACCEPTED_RECEIPT: { subject: `Reclamo aceptado y liquidado (${claimAmt})`, heading: "Comprobante de liquidación", body: `Aceptaste el reclamo por ${claimAmt}. La liquidación del depósito se completó on-chain.`, cta: "Ver comprobante", path: depositPath },
+    CLAIM_ACCEPTED_RECEIPT: { subject: `Reclamo liquidado — tu comprobante (${amt})`, heading: "Reclamo liquidado", body: `Aceptaste el reclamo por ${claimAmt}. Recibiste ${amt} de tu depósito; abajo está el desglose.`, cta: "Ver depósito", path: depositPath },
     CLAIM_DISPUTED_BY_GUEST: { subject: `El huésped objetó tu reclamo (${claimAmt})`, heading: "Reclamo enviado a mediación", body: `El huésped objetó el reclamo por ${claimAmt}${val(d, "reason") ? `: "${val(d, "reason")}"` : "."} Un mediador revisará ambas partes.`, cta: "Ver depósito", path: depositPath },
     CLAIM_ESCALATED: { subject: `Reclamo escalado a mediación (${claimAmt})`, heading: "Reclamo escalado a mediación", body: `El huésped no respondió el reclamo por ${claimAmt} en 48 horas, así que pasó a mediación.`, cta: "Ver depósito", path: depositPath },
     DISPUTE_RESOLVED: { subject: `Disputa resuelta — ${prop}`, heading: "Resolución de mediación", body: `La mediación finalizó (distribución Anfitrión / Huésped: ${split}). Los fondos fueron liquidados.`, cta: "Ver resolución", path: depositPath },
@@ -90,8 +90,19 @@ export function renderNotificationEmail({ template, locale = "es", data }: Notif
   const actionUrl = val(data, "actionUrl") || `${baseUrl}${val(data, "actionPath", copy.path)}`;
   // Fiscal breakdown (custody / retained / fees / invoice notice) travels with money-moving emails.
   const receipt = val(data, "receipt");
-  const text = `${copy.heading}\n\n${copy.body}\n\n${receipt ? `${receipt}\n\n` : ""}${copy.cta}: ${actionUrl}\n\nRentTrust`;
+  const termsUrl = `${baseUrl}/legal/terms`;
+  const privacyUrl = `${baseUrl}/legal/privacy`;
+  const footerTagline = locale === "en" ? "RentTrust — Hospitality Escrow" : "RentTrust Deposits — Depósitos de garantía";
+  const legalLinksText =
+    locale === "en"
+      ? `Terms: ${termsUrl} | Privacy: ${privacyUrl}`
+      : `Términos: ${termsUrl} | Privacidad: ${privacyUrl}`;
+  const legalLinksHtml =
+    locale === "en"
+      ? `<a href="${esc(termsUrl)}" style="color:#0f766e">Terms</a> · <a href="${esc(privacyUrl)}" style="color:#0f766e">Privacy</a>`
+      : `<a href="${esc(termsUrl)}" style="color:#0f766e">Términos</a> · <a href="${esc(privacyUrl)}" style="color:#0f766e">Privacidad</a>`;
+  const text = `${copy.heading}\n\n${copy.body}\n\n${receipt ? `${receipt}\n\n` : ""}${copy.cta}: ${actionUrl}\n\n${footerTagline}\n${legalLinksText}`;
   const receiptHtml = receipt ? `<pre style="font-family:inherit;font-size:13px;line-height:1.5;white-space:pre-wrap;background:#f9fafb;border-radius:8px;padding:12px;margin:0 0 20px;color:#374151">${esc(receipt)}</pre>` : "";
-  const html = `<!doctype html><html><body style="font-family:system-ui,-apple-system,sans-serif;background:#f6f7f9;padding:24px;color:#111827"><div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><div style="font-size:13px;font-weight:700;letter-spacing:.04em;color:#0f766e;text-transform:uppercase">RentTrust</div><h1 style="font-size:20px;margin:12px 0 8px">${esc(copy.heading)}</h1><p style="font-size:15px;line-height:1.5;color:#374151;margin:0 0 20px">${esc(copy.body)}</p>${receiptHtml}<a href="${esc(actionUrl)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px">${esc(copy.cta)}</a><p style="font-size:12px;color:#6b7280;margin:24px 0 0">RentTrust — Hospitality Escrow</p></div></body></html>`;
+  const html = `<!doctype html><html><body style="font-family:system-ui,-apple-system,sans-serif;background:#f6f7f9;padding:24px;color:#111827"><div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><div style="font-size:13px;font-weight:700;letter-spacing:.04em;color:#0f766e;text-transform:uppercase">RentTrust</div><h1 style="font-size:20px;margin:12px 0 8px">${esc(copy.heading)}</h1><p style="font-size:15px;line-height:1.5;color:#374151;margin:0 0 20px">${esc(copy.body)}</p>${receiptHtml}<a href="${esc(actionUrl)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px">${esc(copy.cta)}</a><p style="font-size:12px;color:#6b7280;margin:24px 0 0">${esc(footerTagline)} · ${legalLinksHtml}</p></div></body></html>`;
   return { subject: copy.subject, html, text };
 }

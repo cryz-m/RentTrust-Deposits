@@ -14,7 +14,10 @@ import {
   releaseHold,
   requestHoldRelease,
 } from "../server/compliance/holds.ts";
-import { screenDepositForRelease } from "../server/compliance/screening.ts";
+import {
+  isProductionEnvironment,
+  screenDepositForRelease,
+} from "../server/compliance/screening.ts";
 import { runAutoReleaseCron, type AutoReleaseCronDeps } from "../server/cron/auto-release.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import { approveAndReleaseDeposit, type ReleaseDepositDeps } from "../server/deposits/release.ts";
@@ -53,7 +56,7 @@ function createReleaseHarness(
   const deps: ReleaseDepositDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord!, data) },
       depositHold: holdStore.db.depositHold,
       auditEvent: holdStore.db.auditEvent,
@@ -567,6 +570,17 @@ test("kill switch helper accepts explicit truthy values only", () => {
   for (const value of [undefined, "", "0", "false", "off", "no"]) {
     assert.equal(isComplianceKillSwitchEnabled({ COMPLIANCE_KILL_SWITCH: value }), false);
   }
+});
+
+test("production detection trims APP_ENV and falls back to NODE_ENV when it is empty", () => {
+  assert.equal(isProductionEnvironment({ APP_ENV: " Production ", NODE_ENV: "test" }), true);
+  assert.equal(isProductionEnvironment({ APP_ENV: "prod" }), true);
+  assert.equal(isProductionEnvironment({ APP_ENV: "mainnet" }), true);
+  assert.equal(isProductionEnvironment({ APP_ENV: "", NODE_ENV: "production" }), true);
+  assert.equal(isProductionEnvironment({ APP_ENV: "   ", NODE_ENV: "production" }), true);
+  assert.equal(isProductionEnvironment({ NODE_ENV: "production" }), true);
+  assert.equal(isProductionEnvironment({ APP_ENV: "development", NODE_ENV: "production" }), false);
+  assert.equal(isProductionEnvironment({ NODE_ENV: "test" }), false);
 });
 
 test("production screening fails closed when no provider is configured", async () => {

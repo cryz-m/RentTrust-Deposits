@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createOtpChallenge, generateOtpCode, verifyOtpChallenge } from "../server/auth/otp.ts";
-import { buildGoogleAuthUrl, isGoogleOAuthConfigured, verifyOAuthState } from "../server/auth/google.ts";
-import { SESSION_COOKIE_NAME, clearSessionCookie, getSessionFromRequest, setSessionCookie, signSessionToken, verifySessionToken } from "../server/auth/session.ts";
+import { createOtpChallenge, generateOtpCode, sendOtpEmail, verifyOtpChallenge } from "../server/auth/otp.ts";
+import { buildGoogleAuthUrl, isGoogleOAuthConfigured, sanitizeNextPath, verifyOAuthState } from "../server/auth/google.ts";
+import { SESSION_COOKIE_NAME, clearSessionCookie, getSessionFromRequest, setSessionCookie, signHmacPayload, signSessionToken, verifySessionToken } from "../server/auth/session.ts";
 import { getEvidenceActor } from "../server/storage/presigned-s3.ts";
 
 test("signSessionToken and verifySessionToken validate signature and expiry", () => {
@@ -73,4 +73,121 @@ test("Google OAuth URL builder and signed state verification handle valid, misma
   assert.equal(verifyOAuthState(stateToken, "wrong-nonce", now + 60_000), null);
   assert.equal(verifyOAuthState(stateToken, nonce, now + 700_000), null);
   [process.env.GOOGLE_CLIENT_ID, process.env.GOOGLE_CLIENT_SECRET, process.env.NEXT_PUBLIC_APP_URL] = prev;
+});
+
+test("sendOtpEmail never logs OTP codes in production and sends Spanish emails via Resend", async () => {
+  const prevEnv = process.env.NODE_ENV;
+  const prevKey = process.env.EMAIL_PROVIDER_API_KEY;
+  const logs: string[] = [];
+  const origInfo = console.info;
+  const origLog = console.log;
+  const origWarn = console.warn;
+  const origError = console.error;
+  console.info = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.log = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.warn = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+  console.error = (...args: unknown[]) => logs.push(args.map(String).join(" "));
+
+  try {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    process.env.EMAIL_PROVIDER_API_KEY = "replace-with-email-provider-api-key";
+
+    await assert.rejects(() => sendOtpEmail("guest@example.com", "849201", 10));
+    assert.equal(logs.some((line) => line.includes("849201")), false, "OTP code must never be logged in production");
+
+    process.env.EMAIL_PROVIDER_API_KEY = "re_live_key_123";
+    let sentPayload: { subject?: string; text?: string; html?: string } | null = null;
+    const result = await sendOtpEmail("guest@example.com", "849201", 10, {
+      fetch: async (_url, init) => {
+        sentPayload = JSON.parse(String(init?.body ?? "{}")) as { subject?: string; text?: string; html?: string };
+        return new Response(JSON.stringify({ id: "msg_1" }), { status: 200 });
+      },
+    });
+    assert.equal(result.delivered, "resend");
+    assert.equal(logs.some((line) => line.includes("849201")), false, "OTP code must never be logged when Resend sends");
+    assert.ok(sentPayload);
+    const payload = sentPayload as { subject?: string; text?: string; html?: string };
+    assert.equal(payload.subject, "Tu código de verificación RentTrust");
+    assert.match(String(payload.text), /Usa el código 849201 para ingresar/);
+    assert.match(String(payload.html), /Código de verificación/);
+  } finally {
+    console.info = origInfo;
+    console.log = origLog;
+    console.warn = origWarn;
+    console.error = origError;
+    (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
+    process.env.EMAIL_PROVIDER_API_KEY = prevKey;
+  }
+});
+
+test("signSessionToken and verifySessionToken preserve optional sessionId and otpVerifiedAt", () => {
+  const token = signSessionToken({
+    userId: "usr_3",
+    email: "guest@example.com",
+    role: "GUEST",
+    sessionId: "sess_99",
+    otpVerifiedAt: "2026-12-08T01:00:00.000Z",
+    exp: 1_900_000_000,
+  });
+  assert.deepEqual(verifySessionToken(token, 1_800_000_000_000), {
+    userId: "usr_3",
+    email: "guest@example.com",
+    role: "GUEST",
+    stellarPublicKey: null,
+    sessionId: "sess_99",
+    otpVerifiedAt: "2026-12-08T01:00:00.000Z",
+    exp: 1_900_000_000,
+  });
+});
+
+test("sanitizeNextPath blocks open redirects, backslashes, and control chars while preserving safe relative paths", () => {
+  const rejectedInputs = [
+    undefined,
+    null,
+    "",
+    123 as unknown as string,
+    "/\\evil.example",
+    "\\\\evil.example",
+    "//evil.example",
+    "///evil.example",
+    "/.//evil.example",
+    "/..//evil.example",
+    "/%2e%2e//evil.example",
+    "/%2e//evil.example",
+    "https://evil.example",
+    "http://evil.example/dashboard",
+    "javascript:alert(1)",
+    " /dashboard",
+    "/\t/evil",
+    "/\r/evil",
+    "/\n/evil",
+    "/dashboard\r",
+    "/dashboard\n",
+    "/dashboard\0",
+    "/dashboard\x1f",
+    "/dashboard\x7f",
+    "/dashboard\\evil",
+  ];
+  for (const input of rejectedInputs) {
+    assert.equal(sanitizeNextPath(input), "/dashboard", `Expected ${JSON.stringify(input)} to fall back to /dashboard`);
+  }
+
+  for (const encoded of ["/%5cevil.example", "/%5Cevil.example", "/%2f%2fevil.example", "/%09/evil.example"]) {
+    const sanitized = sanitizeNextPath(encoded);
+    assert.equal(new URL(sanitized, "https://app.renttrust.test").origin, "https://app.renttrust.test");
+    assert.ok(sanitized.startsWith("/") && !sanitized.startsWith("//") && !sanitized.includes("\\"));
+  }
+
+  assert.equal(sanitizeNextPath("/dashboard"), "/dashboard");
+  assert.equal(sanitizeNextPath("/mis-solicitudes"), "/mis-solicitudes");
+  assert.equal(sanitizeNextPath("/dashboard?tab=1#top"), "/dashboard?tab=1#top");
+
+  const now = 1_700_000_000_000;
+  const legacyToken = signHmacPayload({
+    nonce: "nonce-1",
+    role: "GUEST",
+    next: "/\\evil.example",
+    exp: Math.floor(now / 1000) + 600,
+  });
+  assert.equal(verifyOAuthState(legacyToken, "nonce-1", now + 1000)?.next, "/dashboard");
 });

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { OTP_CHALLENGE_COOKIE_NAME, clearOtpChallengeCookie, setOtpChallengeCookie, verifyOtpChallenge } from "@/server/auth/otp";
 import { parseCookieValue, setSessionCookie, signSessionToken } from "@/server/auth/session";
@@ -31,16 +32,27 @@ export async function POST(request: Request) {
     return response;
   }
 
+  const otpVerifiedAt = new Date();
   const user = await prisma.user.upsert({
     where: { email: result.email },
-    update: { emailVerifiedAt: new Date(), ...(name ? { name } : {}) },
-    create: { email: result.email, role: result.role, name, emailVerifiedAt: new Date() },
+    update: { emailVerifiedAt: otpVerifiedAt, ...(name ? { name } : {}) },
+    create: { email: result.email, role: result.role, name, emailVerifiedAt: otpVerifiedAt },
     select: { id: true, email: true, name: true, role: true, stellarPublicKey: true, emailVerifiedAt: true },
   });
 
   const stellarPublicKey = await ensureUserEmbeddedWallet(user.id, user.email, { onboarding: "best-effort" });
   const response = NextResponse.json({ user: { ...user, stellarPublicKey } });
-  setSessionCookie(response, signSessionToken({ userId: user.id, email: user.email, role: user.role, stellarPublicKey }));
+  setSessionCookie(
+    response,
+    signSessionToken({
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+      stellarPublicKey,
+      sessionId: randomUUID(),
+      otpVerifiedAt: otpVerifiedAt.toISOString(),
+    }),
+  );
   clearOtpChallengeCookie(response);
   return response;
 }

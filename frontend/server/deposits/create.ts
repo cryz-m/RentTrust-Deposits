@@ -1,5 +1,9 @@
 import { randomBytes } from "node:crypto";
 import {
+  assertSupportedEscrowCurrency,
+  UnsupportedEscrowCurrencyError,
+} from "../../lib/escrow-currency.ts";
+import {
   evaluatePropertyOnboarding,
   formatOnboardingBlockers,
   type OnboardingPropertySnapshot,
@@ -30,7 +34,7 @@ export interface DepositCreateDeps {
       create(args: { data: Record<string, unknown> }): Promise<DepositRequestRow>;
       findMany(args: {
         where: Record<string, unknown>; orderBy: { createdAt: "desc" };
-        include: { property: true; escrowRecord: true; evidenceFiles: true; claimsDisputes: true };
+        include: { property: true; escrowRecord: true; evidenceFiles: true | { where: { verificationFailedAt: null } }; claimsDisputes: true };
       }): Promise<DepositRequestRow[]>;
     };
     auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
@@ -42,9 +46,9 @@ export class DepositCreateError extends Error {
   constructor(message: string, status: number) { super(message); this.name = "DepositCreateError"; this.status = status; }
 }
 export function getDepositCreateErrorStatus(error: unknown): { status: number; message: string } {
-  return error instanceof DepositCreateError
-    ? { status: error.status, message: error.message }
-    : { status: 500, message: error instanceof Error ? error.message : "Internal server error." };
+  if (error instanceof DepositCreateError) return { status: error.status, message: error.message };
+  if (error instanceof UnsupportedEscrowCurrencyError) return { status: error.status, message: error.message };
+  return { status: 500, message: error instanceof Error ? error.message : "Internal server error." };
 }
 export function generatePublicSlug(propertyName: string): string {
   const prefix = propertyName.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
@@ -88,13 +92,23 @@ export async function createDepositLink(hostId: string, input: CreateDepositInpu
     );
   }
 
+  let currency: string;
+  try {
+    currency = assertSupportedEscrowCurrency(property.currency);
+  } catch (error) {
+    throw new DepositCreateError(
+      error instanceof Error ? error.message : "Unsupported deposit currency.",
+      422,
+    );
+  }
+
   const reviewDeadlineAt = new Date(checkoutAt.getTime() + property.reviewWindowHours * 3600_000);
   const publicSlug = generatePublicSlug(property.name);
   const publicSlugExpiresAt = getPublicSlugExpiresAt(deps?.now ? deps.now() : new Date());
   const deposit = await db.depositRequest.create({
     data: {
       publicSlug, publicSlugExpiresAt, propertyId: property.id, hostId, guestEmail, guestName: cleanOptional(input.guestName),
-      reservationCode: cleanOptional(input.reservationCode), amount, currency: property.currency,
+      reservationCode: cleanOptional(input.reservationCode), amount, currency,
       status: "PENDING_FUND", checkInAt, checkoutAt, reviewDeadlineAt, notes: cleanOptional(input.notes),
       stayLengthDays: stay.days,
       stayReviewStatus: stay.reviewRequired ? "PENDING_REVIEW" : "NOT_REQUIRED",
@@ -121,6 +135,6 @@ export async function listHostDeposits(hostId: string, statusFilter?: string | n
   if (statusFilter?.trim()) where.status = statusFilter.trim();
   return db.depositRequest.findMany({
     where, orderBy: { createdAt: "desc" },
-    include: { property: true, escrowRecord: true, evidenceFiles: true, claimsDisputes: true },
+    include: { property: true, escrowRecord: true, evidenceFiles: { where: { verificationFailedAt: null } }, claimsDisputes: true },
   });
 }

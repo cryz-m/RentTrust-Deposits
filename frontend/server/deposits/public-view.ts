@@ -123,6 +123,7 @@ export interface DepositViewRecord {
     originalFilename?: string | null;
     notes?: string | null;
     createdAt?: Date | string | null;
+    verificationFailedAt?: Date | string | null;
   }>;
 }
 
@@ -156,7 +157,7 @@ export function buildPublicDepositView(record: DepositViewRecord): PublicDeposit
 
 export function buildAuthenticatedDepositDetail(record: DepositViewRecord): AuthenticatedDepositDetail {
   const claim = record.claimsDisputes?.[0];
-  const files = record.evidenceFiles ?? [];
+  const files = (record.evidenceFiles ?? []).filter((f) => !f.verificationFailedAt);
   const byStage: Record<string, number> = {};
   for (const file of files) byStage[file.stage] = (byStage[file.stage] ?? 0) + 1;
 

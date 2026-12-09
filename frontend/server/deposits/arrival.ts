@@ -25,6 +25,7 @@ export interface ArrivalWindowState {
 
 type ArrivalDepositRow = {
   id: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; status: DepositStatus;
+  escrowOperation?: string | null;
   checkInAt: Date; checkedInAt: Date | null; arrivalEvidenceEndsAt: Date | null;
   guestEmail?: string; publicSlug?: string;
   property?: { arrivalEvidenceWindowHours: number; name?: string } | null;
@@ -34,6 +35,7 @@ export interface ArrivalDb {
   depositRequest: {
     findUnique(args: { where: { id: string }; include?: { property: { select: { arrivalEvidenceWindowHours: boolean; name: boolean } } } }): Promise<ArrivalDepositRow | null>;
     update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ArrivalDepositRow>;
+    updateMany?(args: { where: Record<string, unknown>; data: Record<string, unknown> }): Promise<{ count: number }>;
   };
   auditEvent: { create(args: { data: Record<string, unknown> }): Promise<unknown> };
 }
@@ -66,12 +68,26 @@ export async function recordArrivalCheckIn(
     if (actorRole === "ADMIN_MEDIATOR" && !isAdminAssignedToCase(actorId, deposit.assignedMediatorId)) throw new EscrowServiceError("Forbidden.", 403);
     if (deposit.status === "CHECKED_IN") return { deposit, alreadyCheckedIn: true };
     if (deposit.status !== "FUNDED") throw new EscrowServiceError(`Cannot check in deposit in status ${deposit.status}.`, 409);
+    if (deposit.escrowOperation) throw new EscrowServiceError(`Another escrow operation (${deposit.escrowOperation}) is in progress for this deposit.`, 409);
     notice = { guestEmail: deposit.guestEmail, publicSlug: deposit.publicSlug, propertyName: deposit.property?.name };
 
     const now = deps?.now ? deps.now() : new Date();
     const hours = deposit.property?.arrivalEvidenceWindowHours ?? DEFAULT_ARRIVAL_WINDOW_HOURS;
     const arrivalEvidenceEndsAt = new Date(now.getTime() + (hours > 0 ? hours : DEFAULT_ARRIVAL_WINDOW_HOURS) * 3_600_000);
-    const updated = await db.depositRequest.update({ where: { id: deposit.id }, data: { status: "CHECKED_IN", checkedInAt: now, arrivalEvidenceEndsAt } });
+    const nextData = { status: "CHECKED_IN" as DepositStatus, checkedInAt: now, arrivalEvidenceEndsAt };
+    let updated: ArrivalDepositRow;
+    if (db.depositRequest.updateMany) {
+      const claimed = await db.depositRequest.updateMany({
+        where: { id: deposit.id, status: { in: ["FUNDED"] }, escrowOperation: null },
+        data: nextData,
+      });
+      if (claimed.count !== 1) {
+        throw new EscrowServiceError("Cannot check in while an escrow operation is in progress or status changed.", 409);
+      }
+      updated = { ...deposit, ...nextData };
+    } else {
+      updated = await db.depositRequest.update({ where: { id: deposit.id }, data: nextData });
+    }
     await db.auditEvent.create({
       data: {
         depositRequestId: deposit.id, actorId, actorRole, eventType: "ARRIVAL_CHECKED_IN",

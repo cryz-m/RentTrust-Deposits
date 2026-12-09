@@ -9,6 +9,7 @@ import {
 import { getPaymentRailProvider, type PaymentMethod, type PaymentRailProvider } from "../payments/rail-provider.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
+import { escrowOperationStore, withEscrowOperation, type EscrowOperationDeps, type EscrowOperationStore } from "./escrow-operation.ts";
 import { resolveEscrowSplit } from "./escrow-split.ts";
 import { resolveEscrowTxDeps, type EscrowTxDeps } from "./escrow-tx.ts";
 import type { TransitionDepositInput } from "./transitions.ts";
@@ -21,6 +22,7 @@ type ClaimData = { id: string; category?: ClaimCategory | string | null; claimed
 type DepositData = {
   id: string; publicSlug: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; currency: string; status: DepositStatus;
   property?: { id: string; name: string } | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null;
+  escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationSteps?: string | null; escrowOperationToken?: string | null;
   evidenceFiles?: Array<{ id: string; stage: string; originalFilename: string | null; notes: string | null }>; claimsDisputes: ClaimData[];
 };
 
@@ -34,6 +36,7 @@ export interface MediationDeps extends EscrowTxDeps {
     depositRequest: {
       findMany(args: Record<string, unknown>): Promise<DepositData[]>;
       findUnique(args: { where: { id: string }; include: { host: true; guest: true; escrowRecord: true; claimsDisputes: { orderBy: { createdAt: "desc" }; take: 1 } } }): Promise<DepositData | null>;
+      updateMany?: EscrowOperationStore["depositRequest"]["updateMany"];
     };
     escrowRecord: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<EscrowData> };
     claimDispute: { update(args: { where: { id: string }; data: Record<string, unknown> }): Promise<ClaimData> };
@@ -42,6 +45,7 @@ export interface MediationDeps extends EscrowTxDeps {
   transitionStatus?: (input: TransitionDepositInput) => Promise<unknown>;
   listActiveHolds?: (depositRequestId: string) => Promise<DepositHoldRecord[]>;
   isComplianceKillSwitchEnabled?: () => boolean;
+  escrowOperation?: EscrowOperationDeps;
 }
 
 const getDb = async (deps?: MediationDeps) => deps?.db ?? ((await import("@/server/db")).prisma as unknown as NonNullable<MediationDeps["db"]>);
@@ -50,7 +54,7 @@ export async function listDisputesForMediator(mediatorId: string, deps?: Mediati
   const db = await getDb(deps);
   return db.depositRequest.findMany({
     where: { status: { in: MEDIATION_STATUSES }, assignedMediatorId: mediatorId },
-    include: { property: true, host: true, guest: true, escrowRecord: true, evidenceFiles: { orderBy: { createdAt: "asc" } }, claimsDisputes: { orderBy: { createdAt: "desc" } } },
+    include: { property: true, host: true, guest: true, escrowRecord: true, evidenceFiles: { where: { verificationFailedAt: null }, orderBy: { createdAt: "asc" } }, claimsDisputes: { orderBy: { createdAt: "desc" } } },
     orderBy: { updatedAt: "desc" },
   });
 }
@@ -91,37 +95,42 @@ export async function resolveDisputeSplit(
   const transitionStatus = deps?.transitionStatus ?? (await import("./transitions")).transitionDepositStatus;
 
   const escrow = deposit.escrowRecord;
-  // The host proposed the claim; if the guest never disputed it on-chain, the host opens the dispute.
-  const split = await resolveEscrowSplit({
-    depositId: deposit.id, contractId: escrow.contractId, depositGross: Number(deposit.amount), hostGross: hostAmount,
-    host: deposit.host, guest: deposit.guest, alreadyDisputed: deposit.status === "DISPUTE_OPEN", opener: deposit.host,
-  }, tx);
-  const releaseTxHash = split.resolveTxHash;
+  const guest = deposit.guest;
+  // One fund-moving operation per deposit at a time; DB writes happen inside the claim.
+  const { split, releaseTxHash, hostPayout, guestPayout, updatedEscrow, updatedClaim, updatedDeposit } = await withEscrowOperation(
+    escrowOperationStore(db.depositRequest),
+    { deposit, operation: "mediation", allowedStatuses: ["CLAIM_PROPOSED", "DISPUTE_OPEN"] },
+    deps?.escrowOperation,
+    async (onSigned, onSubmit, landedSteps) => {
+      // The host proposed the claim; if the guest never disputed it on-chain, the host opens the dispute.
+      const split = await resolveEscrowSplit({
+        depositId: deposit.id, contractId: escrow.contractId, depositGross: Number(deposit.amount), hostGross: hostAmount,
+        host: deposit.host, guest, alreadyDisputed: deposit.status === "DISPUTE_OPEN", opener: deposit.host, onSigned, onSubmit, landedSteps,
+      }, tx);
+      const releaseTxHash = split.resolveTxHash;
 
-  const hostPayout = split.hostNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.hostNet, method: paymentMethod, destinationPublicKey: split.hostAddress, beneficiaryReference: deposit.host.email }) : null;
-  const guestPayout = split.guestNet > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestNet, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: deposit.guest.email }) : null;
+      const hostPayout = split.hostPayoutAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.hostPayoutAmount, method: paymentMethod, destinationPublicKey: split.hostAddress, beneficiaryReference: deposit.host.email }) : null;
+      const guestPayout = split.guestPayoutAmount > 0 ? await rail.initiatePayout({ depositRequestId: deposit.id, amountUsd: split.guestPayoutAmount, method: paymentMethod, destinationPublicKey: split.guestAddress, beneficiaryReference: guest.email }) : null;
 
-  const now = new Date();
-  const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
-  const claim = deposit.claimsDisputes[0] ?? null;
-  const updatedClaim = claim ? await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", mediatorId, mediatorResolutionNote: trimmedJustification, resolvedHostAmount: hostAmount, resolvedGuestAmount: guestAmount, resolvedAt: now } }) : null;
-  const updatedDeposit = await transitionStatus({
-    depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId: mediatorId, actorRole: mediatorRole, eventType: "DISPUTE_RESOLVED_SPLIT",
-    metadata: {
-      claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash,
-      hostAmount, guestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld,
-      justificationProvided: true, justificationLength: trimmedJustification.length,
-      hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null,
+      const now = new Date();
+      const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
+      const claim = deposit.claimsDisputes[0] ?? null;
+      const updatedClaim = claim ? await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", mediatorId, mediatorResolutionNote: trimmedJustification, resolvedHostAmount: hostAmount, resolvedGuestAmount: guestAmount, resolvedAt: now } }) : null;
+      const updatedDeposit = await transitionStatus({
+        depositRequestId: deposit.id, toStatus: "RESOLVED_SPLIT", actorId: mediatorId, actorRole: mediatorRole, eventType: "DISPUTE_RESOLVED_SPLIT",
+        metadata: {
+          claimDisputeId: claim?.id ?? null, contractId: escrow.contractId, disputeTxHash: split.disputeTxHash, releaseTxHash,
+          hostAmount, guestAmount, hostNet: split.hostNet, guestNet: split.guestNet, feesWithheld: split.feesWithheld,
+          hostTopUp: split.hostTopUp, guestTopUp: split.guestTopUp, hostFeeReceivable: split.hostFeeReceivable, guestFeeReceivable: split.guestFeeReceivable,
+          justificationProvided: true, justificationLength: trimmedJustification.length,
+          hostPayoutId: hostPayout?.payoutId ?? null, guestPayoutId: guestPayout?.payoutId ?? null,
+        },
+      });
+      return { split, releaseTxHash, hostPayout, guestPayout, updatedEscrow, updatedClaim, updatedDeposit };
     },
-  });
+  );
 
-  const fiscalReceipt = buildFiscalReceiptBreakdown({
-    depositAmount: Number(deposit.amount),
-    retainedAmount: hostAmount,
-    currency: deposit.currency,
-    claimCategory: resolveClaimCategory(claim),
-    platformFeePercent: tx.trustlessWork.platformFeePercent,
-  });
+  const fiscalReceipt = buildFiscalReceiptBreakdown({ depositAmount: Number(deposit.amount), retainedAmount: hostAmount, currency: deposit.currency, claimCategory: resolveClaimCategory(deposit.claimsDisputes[0] ?? null), platformFeePercent: tx.trustlessWork.platformFeePercent, settledBalance: split.settledBalance, settledNet: { retained: split.hostPayoutAmount, refunded: split.guestPayoutAmount } });
   const receipt = fiscalReceipt.summaryText;
   for (const to of [deposit.host.email, deposit.guest.email].filter(Boolean)) {
     void sendTransactionalNotification({ to, template: "DISPUTE_RESOLVED", depositRequestId: deposit.id, data: { hostAmount, guestAmount, currency: deposit.currency, reason: trimmedJustification, depositSlug: deposit.publicSlug, receipt } }).catch(() => {});

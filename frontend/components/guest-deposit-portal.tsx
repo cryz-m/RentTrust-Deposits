@@ -7,7 +7,25 @@ import { GuestClaimResponseCard } from "@/components/guest-claim-response-card";
 import { GuestPaymentFlow } from "@/components/guest-payment-flow";
 import { OtpLoginCard } from "@/components/otp-login-card";
 import { formatAutoReturnWindow, formatPublicAmount, getDepositStatusMeta } from "@/lib/deposit-ui";
-import { isClaimCategory, type ClaimCategory } from "@/lib/legal-cr";
+import {
+  CURRENT_PRIVACY_HASH,
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_HASH,
+  CURRENT_TERMS_VERSION,
+  DEFAULT_CONSENT_SCOPE,
+  isClaimCategory,
+  type ClaimCategory,
+} from "@/lib/legal-cr";
+
+interface ConsentReceiptData {
+  auditEventId: string | null;
+  termsVersion: string;
+  termsHash: string;
+  privacyVersion: string;
+  privacyHash: string;
+  acceptedAt: string;
+  receiptText: string;
+}
 
 interface AuthenticatedDepositDetail {
   id: string; publicSlug: string; guestName: string | null; guestEmail: string; reservationCode: string | null;
@@ -39,21 +57,26 @@ const PROPERTY_TYPE_LABELS: Record<string, string> = {
 const fmtDate = (iso: string) => new Date(iso).toLocaleDateString("es-CR", { day: "numeric", month: "short", year: "numeric" });
 const fieldCls = "mt-1 min-h-[44px] w-full rounded-xl border border-slate-200 bg-white px-3.5 text-sm text-slate-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-600/20";
 
-export function GuestDepositPortal({ slug }: { slug: string }) {
+type PortalUser = { id: string; email: string; role: string };
+
+export function GuestDepositPortal({ slug, initialUser = null }: { slug: string; initialUser?: PortalUser | null }) {
   const [deposit, setDeposit] = useState<PublicDepositData | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [authUser, setAuthUser] = useState<{ id: string; email: string; role: string } | null>(null);
+  const [authUser, setAuthUser] = useState<PortalUser | null>(initialUser);
   const [guestName, setGuestName] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [guestPhone, setGuestPhone] = useState("");
   const [documentId, setDocumentId] = useState("");
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [consentReceipt, setConsentReceipt] = useState<ConsentReceiptData | null>(null);
+  const [receiptCopied, setReceiptCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const stepTwoRef = useRef<HTMLParagraphElement>(null);
   const stepThreeRef = useRef<HTMLDivElement>(null);
+  const isFirstLoad = useRef(true);
 
   useEffect(() => {
     if (step === 2) stepTwoRef.current?.focus();
@@ -62,7 +85,13 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
 
   useEffect(() => {
     let active = true;
-    Promise.all([fetch(`/api/public/deposits/${encodeURIComponent(slug)}`), fetch("/api/auth/me").catch(() => null)])
+    // The session is resolved on the server for the first load; /api/auth/me is only needed after an in-portal login.
+    const skipMe = isFirstLoad.current;
+    isFirstLoad.current = false;
+    Promise.all([
+      fetch(`/api/public/deposits/${encodeURIComponent(slug)}`),
+      skipMe ? Promise.resolve(null) : fetch("/api/auth/me").catch(() => null),
+    ])
       .then(async ([depRes, meRes]) => {
         if (!active) return;
         if (!depRes.ok) return setNotFound(true);
@@ -86,17 +115,54 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
     try {
       const res = await fetch(`/api/public/deposits/${encodeURIComponent(slug)}`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ guestName, guestEmail, guestPhone, documentId, acceptedTerms }),
+        body: JSON.stringify({
+          guestName,
+          guestEmail,
+          guestPhone,
+          documentId,
+          acceptedTerms,
+          termsVersion: CURRENT_TERMS_VERSION,
+          termsHash: CURRENT_TERMS_HASH,
+          privacyVersion: CURRENT_PRIVACY_VERSION,
+          privacyHash: CURRENT_PRIVACY_HASH,
+          consentScope: DEFAULT_CONSENT_SCOPE,
+        }),
       });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         return setError(body.error ?? "Revisa los datos e intenta nuevamente.");
       }
+      const body = (await res.json().catch(() => ({}))) as { consentReceipt?: ConsentReceiptData };
+      if (body.consentReceipt) setConsentReceipt(body.consentReceipt);
       setStep(authUser ? 3 : 2);
     } catch { setError("Error de conexión. Intenta nuevamente."); } finally { setSubmitting(false); }
   }
 
-  if (loading) return <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
+  function handleDownloadReceipt() {
+    if (!consentReceipt) return;
+    const blob = new Blob([consentReceipt.receiptText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `renttrust-consentimiento-${slug}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleCopyReceipt() {
+    if (!consentReceipt) return;
+    try {
+      await navigator.clipboard.writeText(consentReceipt.receiptText);
+      setReceiptCopied(true);
+      setTimeout(() => setReceiptCopied(false), 2000);
+    } catch {
+      setReceiptCopied(false);
+    }
+  }
+
+  if (loading) return <div role="status" className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600 shadow-sm">Cargando detalles de tu estadía...</div>;
   if (notFound || !deposit) return (
     <div className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
       <h1 className="text-lg font-bold text-slate-900">Enlace de depósito no disponible</h1>
@@ -117,11 +183,12 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
   const claimCategory = isClaimCategory(rawCategory) ? rawCategory : undefined;
   const platformFeePercent =
     detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
+  const emailLocked = Boolean(authUser?.role === "GUEST" && detail?.guestEmail && guestEmail.toLowerCase() === detail.guestEmail.toLowerCase());
   const fields = [
-    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true],
-    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true],
-    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true],
-    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false],
+    ["Nombre completo", "text", guestName, setGuestName, "Sofía Ramírez", true, "name", false],
+    ["Correo electrónico", "email", guestEmail, setGuestEmail, "sofia@correo.com", true, "email", emailLocked],
+    ["WhatsApp", "tel", guestPhone, setGuestPhone, "+506 8888 8888", true, "tel", false],
+    ["Documento opcional", "text", documentId, setDocumentId, "Cédula o pasaporte", false, "off", false],
   ] as const;
 
   return (
@@ -276,9 +343,19 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
               {error}
             </p>
           )}
-          {fields.map(([label, type, val, setVal, placeholder, req]) => (
+          {fields.map(([label, type, val, setVal, placeholder, req, autoComplete, readOnly]) => (
             <label key={label} className="block text-sm font-medium text-slate-700">
-              {label}<input type={type} required={req} value={val} onChange={(e) => setVal(e.target.value)} placeholder={placeholder} className={fieldCls} />
+              {label}
+              <input
+                type={type}
+                required={req}
+                readOnly={readOnly}
+                autoComplete={autoComplete}
+                value={val}
+                onChange={(e) => setVal(e.target.value)}
+                placeholder={placeholder}
+                className={`${fieldCls}${readOnly ? " bg-slate-100 text-slate-600" : ""}`}
+              />
             </label>
           ))}
           <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-700">
@@ -290,14 +367,24 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
               className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-600"
             />
             <span>
-              Acepto las reglas del depósito de garantía reembolsable, el plazo de revisión y los{" "}
+              Acepto las reglas del depósito de garantía reembolsable, el plazo de revisión, los{" "}
               <Link
                 href="/legal/terms"
                 target="_blank"
                 rel="noreferrer"
                 className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
               >
-                términos legales (Costa Rica)
+                términos y condiciones ({CURRENT_TERMS_VERSION})
+                <span className="sr-only"> (abre en una pestaña nueva)</span>
+              </Link>{" "}
+              y el{" "}
+              <Link
+                href="/legal/privacy"
+                target="_blank"
+                rel="noreferrer"
+                className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
+              >
+                aviso de privacidad
                 <span className="sr-only"> (abre en una pestaña nueva)</span>
               </Link>
               .
@@ -311,6 +398,37 @@ export function GuestDepositPortal({ slug }: { slug: string }) {
             {submitting ? "Guardando..." : "Continuar"}
           </button>
         </form>
+      )}
+
+      {!isPostOnboarding && consentReceipt && (step === 2 || step === 3) && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs text-slate-700 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-semibold text-slate-900">
+                Consentimiento registrado ({consentReceipt.termsVersion})
+              </p>
+              <p className="text-slate-600">
+                Respaldo emitido el {new Date(consentReceipt.acceptedAt).toLocaleString("es-CR")}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={handleDownloadReceipt}
+                className="min-h-[36px] rounded-lg border border-emerald-700 bg-emerald-700 px-3 py-1.5 font-semibold text-white transition hover:bg-emerald-800"
+              >
+                Descargar comprobante
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyReceipt}
+                className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-semibold text-slate-700 transition hover:bg-slate-50"
+              >
+                {receiptCopied ? "Copiado" : "Copiar comprobante"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {!isPostOnboarding && step === 2 && (
