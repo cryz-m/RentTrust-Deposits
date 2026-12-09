@@ -224,7 +224,11 @@ test("beneficiary account encryption round-trips, masks safely, and never leaks 
 
   assert.throws(() => decryptBeneficiaryAccountData(ciphertext, KEY_B), BeneficiaryCryptoError);
   const parts = ciphertext.split(".");
-  const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3].slice(0, -2)}AA`;
+  // Always change the first character: replacing the tail with a fixed value is a no-op
+  // whenever the payload already ends with it, which made this test flaky.
+  const flipped = parts[3][0] === "A" ? "B" : "A";
+  const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${flipped}${parts[3].slice(1)}`;
+  assert.notEqual(tampered, ciphertext);
   assert.throws(() => decryptBeneficiaryAccountData(tampered, KEY_A), BeneficiaryCryptoError);
 });
 
