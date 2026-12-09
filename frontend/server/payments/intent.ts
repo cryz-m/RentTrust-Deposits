@@ -8,6 +8,7 @@ import {
   FEE_ABSORPTION_POLICIES,
   getPaymentRailProvider,
   PAYMENT_METHODS,
+  PaymentRailConfigurationError,
   type FeeAbsorptionPolicy,
   type PaymentMethod,
   type PaymentRailProvider,
@@ -55,7 +56,13 @@ export class PaymentIntentError extends Error {
   }
 }
 
-export function getPaymentIntentErrorStatus(error: unknown): { status: number; message: string } {
+export function getPaymentIntentErrorStatus(error: unknown): {
+  status: number;
+  message: string;
+  code?: string;
+} {
+  if (error instanceof PaymentRailConfigurationError)
+    return { status: error.status, message: error.message, code: error.code };
   if (error instanceof PaymentIntentError) return { status: error.status, message: error.message };
   if (error instanceof UnsupportedEscrowCurrencyError)
     return { status: error.status, message: error.message };

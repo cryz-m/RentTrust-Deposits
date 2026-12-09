@@ -36,3 +36,31 @@ export function assertPublicSlugActive(
 ): void {
   if (isPublicSlugExpired(expiresAt, now)) throw new PublicSlugExpiredError();
 }
+
+export interface PublicSlugLookupDb {
+  depositRequest: {
+    findUnique(args: {
+      where: { publicSlug: string };
+      select: { publicSlugExpiresAt: true };
+    }): Promise<{ publicSlugExpiresAt: Date | string | null } | null>;
+  };
+}
+
+/**
+ * Returns true only when the slug maps to a deposit whose public link has not expired.
+ * Mirrors the not-found rules of /api/public/deposits/[slug] and selects no PII.
+ */
+export async function isPublicDepositLinkActive(
+  slug: string | null | undefined,
+  db: PublicSlugLookupDb,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const trimmed = slug?.trim();
+  if (!trimmed) return false;
+  const record = await db.depositRequest.findUnique({
+    where: { publicSlug: trimmed },
+    select: { publicSlugExpiresAt: true },
+  });
+  if (!record) return false;
+  return !isPublicSlugExpired(record.publicSlugExpiresAt, now);
+}

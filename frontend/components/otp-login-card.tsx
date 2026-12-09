@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
+import { sanitizeNextPath } from "@/lib/auth-redirect";
 
 export type LoginRole = "GUEST" | "HOST";
 
@@ -25,6 +26,7 @@ export function OtpLoginCard({
   onAuthenticated,
 }: OtpLoginCardProps) {
   const router = useRouter();
+  const safeNextPath = sanitizeNextPath(nextPath);
   const shouldAutoSend = autoSendOtp && initialEmail.trim() !== "";
   const [step, setStep] = useState<"email" | "otp">(shouldAutoSend ? "otp" : "email");
   const [email, setEmail] = useState(initialEmail);
@@ -119,7 +121,7 @@ export function OtpLoginCard({
         return setError("Código incorrecto o vencido. Revisa e intenta nuevamente.");
       if (onAuthenticated) onAuthenticated(data.user);
       else {
-        router.push(nextPath);
+        router.push(safeNextPath);
         router.refresh();
       }
     });
@@ -143,6 +145,7 @@ export function OtpLoginCard({
               type="email"
               required
               autoComplete="email"
+              aria-invalid={error ? true : undefined}
               aria-describedby={error ? "login-error" : undefined}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -163,7 +166,7 @@ export function OtpLoginCard({
             <div className="flex-grow border-t border-slate-200" />
           </div>
           <a
-            href={`/api/auth/google?role=${role}&next=${encodeURIComponent(nextPath)}`}
+            href={`/api/auth/google?role=${role}&next=${encodeURIComponent(safeNextPath)}`}
             className="flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
           >
             Continuar con Google
@@ -192,6 +195,7 @@ export function OtpLoginCard({
             pattern="[0-9]{6}"
             maxLength={6}
             required
+            aria-invalid={error ? true : undefined}
             aria-describedby={error ? "login-error otp-instructions" : "otp-instructions"}
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}

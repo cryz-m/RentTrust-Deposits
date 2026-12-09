@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
-import { getHealthStatus } from "@/server/health";
+import { getHealthReport } from "@/server/health";
 
 export const dynamic = "force-dynamic";
 
-export function GET() {
-  return NextResponse.json(getHealthStatus(), { status: 200 });
+export async function GET() {
+  const health = await getHealthReport();
+  return NextResponse.json(health, { status: health.status === "ok" ? 200 : 503 });
 }

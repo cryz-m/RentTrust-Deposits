@@ -27,7 +27,7 @@ export async function POST(request: Request) {
     if (!canActorAccessDeposit(actor, deposit)) return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
     if (validated.stage === "ARRIVAL_2H") {
-      const existingCount = await prisma.evidenceFile.count({ where: { depositRequestId: deposit.id, stage: "ARRIVAL_2H" } });
+      const existingCount = await prisma.evidenceFile.count({ where: { depositRequestId: deposit.id, stage: "ARRIVAL_2H", verificationFailedAt: null } });
       validateArrivalEvidenceUpload(getArrivalWindowState({ checkInAt: deposit.checkInAt, checkedInAt: deposit.checkedInAt, arrivalEvidenceEndsAt: deposit.arrivalEvidenceEndsAt, windowHours: deposit.property.arrivalEvidenceWindowHours, existingCount }));
     }
 
@@ -38,7 +38,7 @@ export async function POST(request: Request) {
     }
 
     const storageKey = buildEvidenceStorageKey(validated);
-    const upload = createPresignedEvidenceUpload({ key: storageKey, sizeBytes: validated.sizeBytes, sha256Hash: validated.sha256Hash, expiresInSeconds: TTL_SECONDS });
+    const upload = createPresignedEvidenceUpload({ key: storageKey, mimeType: validated.mimeType, sizeBytes: validated.sizeBytes, sha256Hash: validated.sha256Hash, expiresInSeconds: TTL_SECONDS });
     const evidence = await prisma.evidenceFile.create({
       data: {
         depositRequestId: deposit.id,
@@ -68,10 +68,10 @@ export async function POST(request: Request) {
       });
     }
 
-    // The client must PUT with `uploadHeaders` (size + checksum are signed), then call
+    // The client must PUT with `uploadHeaders` (type + size + checksum are signed), then call
     // POST /api/evidence/:id/confirm so the server re-hashes the stored object.
     return NextResponse.json(
-      { evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl: upload.url, uploadHeaders: { "x-amz-checksum-sha256": upload.headers["x-amz-checksum-sha256"] }, expiresInSeconds: TTL_SECONDS },
+      { evidenceId: evidence.id, storageKey: evidence.storageKey, uploadUrl: upload.url, uploadHeaders: { "content-type": upload.headers["content-type"], "x-amz-checksum-sha256": upload.headers["x-amz-checksum-sha256"] }, expiresInSeconds: TTL_SECONDS },
       { status: 201 },
     );
   } catch (error) {

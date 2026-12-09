@@ -15,7 +15,7 @@ export async function POST(request: Request) {
     const result = await createDepositPaymentIntent(session, body);
     return NextResponse.json(result);
   } catch (error) {
-    const { status, message } = getPaymentIntentErrorStatus(error);
-    return NextResponse.json({ error: message }, { status });
+    const { status, message, code } = getPaymentIntentErrorStatus(error);
+    return NextResponse.json({ error: message, ...(code ? { code } : {}) }, { status });
   }
 }
