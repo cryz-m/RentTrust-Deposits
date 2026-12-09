@@ -1,4 +1,13 @@
 import Link from "next/link";
+import { LegalDocumentActions } from "@/components/legal-document-actions";
+import { SiteFooter } from "@/components/site-footer";
+import {
+  CANONICAL_PRIVACY_V2_TEXT,
+  CURRENT_PRIVACY_HASH,
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+  PRIVACY_EFFECTIVE_DATE,
+} from "@/lib/legal-cr";
 
 export const metadata = {
   title: "Aviso de Privacidad | RentTrust Deposits",
@@ -6,25 +15,42 @@ export const metadata = {
     "Cómo RentTrust Deposits recopila, usa, conserva y protege los datos personales de sus usuarios.",
 };
 
-const EFFECTIVE_DATE = "2026-12-06";
-
 export default function PrivacyPage() {
   return (
-    <main id="main-content" tabIndex={-1} className="mx-auto max-w-3xl px-4 py-10 text-slate-800 sm:px-6">
-      <article className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-        <header className="space-y-2 border-b border-slate-200 pb-5">
-          <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">
-            Costa Rica · Privacidad
-          </p>
-          <h1 className="text-2xl font-bold text-slate-900">Aviso de Privacidad</h1>
-          <p className="text-sm text-slate-600">
-            Este aviso explica qué datos personales tratamos, para qué los usamos, con quién los
-            compartimos y cómo puedes ejercer tus derechos.
-          </p>
-          <p className="text-xs text-slate-500">
-            Última actualización: <time dateTime={EFFECTIVE_DATE}>6 de diciembre de 2026</time>
-          </p>
-        </header>
+    <div className="flex min-h-screen flex-col">
+      <main id="main-content" tabIndex={-1} className="mx-auto w-full max-w-3xl flex-1 px-4 py-10 text-slate-800 sm:px-6">
+        <article className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+          <header className="space-y-2 border-b border-slate-200 pb-5">
+            <p className="text-xs font-semibold tracking-wider text-emerald-700 uppercase">
+              Costa Rica · Privacidad · Versión {CURRENT_PRIVACY_VERSION}
+            </p>
+            <h1 className="text-2xl font-bold text-slate-900">Aviso de Privacidad</h1>
+            <p className="text-sm text-slate-600">
+              Este aviso explica qué datos personales tratamos, para qué los usamos, con quién los
+              compartimos y cómo puedes ejercer tus derechos.
+            </p>
+            <p className="text-xs text-slate-500">
+              Última actualización: <time dateTime={PRIVACY_EFFECTIVE_DATE}>8 de diciembre de 2026</time> ·{" "}
+              Términos vinculados:{" "}
+              <Link href="/legal/terms" className="font-semibold text-emerald-700 underline hover:text-emerald-800">
+                {CURRENT_TERMS_VERSION}
+              </Link>
+            </p>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-700">
+              <p className="break-all">
+                <strong>SHA-256 canónico:</strong>{" "}
+                <code className="font-mono text-[11px] text-slate-800">{CURRENT_PRIVACY_HASH}</code>
+              </p>
+              <div className="mt-2">
+                <LegalDocumentActions
+                  filename={`renttrust-privacidad-${CURRENT_PRIVACY_VERSION}.txt`}
+                  content={CANONICAL_PRIVACY_V2_TEXT}
+                  hash={CURRENT_PRIVACY_HASH}
+                  downloadLabel="Descargar Aviso de Privacidad (.txt)"
+                />
+              </div>
+            </div>
+          </header>
 
         <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-relaxed text-amber-950">
           <p className="font-semibold">Datos pendientes de confirmación antes de producción</p>
@@ -255,7 +281,7 @@ export default function PrivacyPage() {
           </p>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed">
+        <section id="contacto" className="space-y-2 text-sm leading-relaxed">
           <h2 className="text-base font-bold text-slate-900">12. Contacto</h2>
           <p>
             Para consultas, solicitudes ARCO o reportes de seguridad, utiliza el canal de privacidad
@@ -263,14 +289,14 @@ export default function PrivacyPage() {
             envíes documentos de identidad ni información sensible por canales informales.
           </p>
           <p className="rounded-lg bg-slate-50 p-3 text-slate-700">
-            <strong>Responsable:</strong> RentTrust Deposits ·{" "}
-            <strong>Correo de privacidad:</strong> pendiente de confirmación ·{" "}
-            <strong>Dirección:</strong> pendiente de confirmación.
+            <strong>Responsable:</strong> RentTrust Deposits (Razón social y cédula jurídica pendientes de confirmación) ·{" "}
+            <strong>Correo de privacidad/DPO:</strong> pendiente de confirmación ·{" "}
+            <strong>Domicilio físico en Costa Rica:</strong> pendiente de confirmación.
           </p>
         </section>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 text-xs text-slate-500">
-          <span>RentTrust Deposits · Aviso de Privacidad</span>
+          <span>RentTrust Deposits · Aviso de Privacidad ({CURRENT_PRIVACY_VERSION})</span>
           <span className="flex gap-4">
             <Link
               href="/"
@@ -293,6 +319,8 @@ export default function PrivacyPage() {
           </span>
         </footer>
       </article>
-    </main>
+      </main>
+      <SiteFooter />
+    </div>
   );
 }

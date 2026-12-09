@@ -5,7 +5,15 @@ export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 export const SESSION_ROLES = ["GUEST", "HOST", "ADMIN_MEDIATOR"] as const;
 
 export type SessionRole = (typeof SESSION_ROLES)[number];
-export type SessionPayload = { userId: string; email: string; role: SessionRole; stellarPublicKey?: string | null; exp: number };
+export type SessionPayload = {
+  userId: string;
+  email: string;
+  role: SessionRole;
+  stellarPublicKey?: string | null;
+  sessionId?: string;
+  otpVerifiedAt?: string;
+  exp: number;
+};
 
 export function getSigningSecret(): string {
   const secret = process.env.SESSION_SECRET?.trim();
@@ -42,7 +50,15 @@ export function verifySessionToken(token: string, nowMs = Date.now()): SessionPa
   const data = verifyHmacPayload<Partial<SessionPayload>>(token);
   if (!data || typeof data.userId !== "string" || typeof data.email !== "string") return null;
   if (!data.role || !SESSION_ROLES.includes(data.role) || typeof data.exp !== "number" || data.exp <= Math.floor(nowMs / 1000)) return null;
-  return { userId: data.userId, email: data.email, role: data.role, stellarPublicKey: data.stellarPublicKey ?? null, exp: data.exp };
+  return {
+    userId: data.userId,
+    email: data.email,
+    role: data.role,
+    stellarPublicKey: data.stellarPublicKey ?? null,
+    ...(typeof data.sessionId === "string" ? { sessionId: data.sessionId } : {}),
+    ...(typeof data.otpVerifiedAt === "string" ? { otpVerifiedAt: data.otpVerifiedAt } : {}),
+    exp: data.exp,
+  };
 }
 
 export function parseCookieValue(request: Request, name: string): string | null {

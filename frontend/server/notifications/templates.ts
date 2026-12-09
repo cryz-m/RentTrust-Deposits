@@ -90,8 +90,19 @@ export function renderNotificationEmail({ template, locale = "es", data }: Notif
   const actionUrl = val(data, "actionUrl") || `${baseUrl}${val(data, "actionPath", copy.path)}`;
   // Fiscal breakdown (custody / retained / fees / invoice notice) travels with money-moving emails.
   const receipt = val(data, "receipt");
-  const text = `${copy.heading}\n\n${copy.body}\n\n${receipt ? `${receipt}\n\n` : ""}${copy.cta}: ${actionUrl}\n\nRentTrust`;
+  const termsUrl = `${baseUrl}/legal/terms`;
+  const privacyUrl = `${baseUrl}/legal/privacy`;
+  const footerTagline = locale === "en" ? "RentTrust — Hospitality Escrow" : "RentTrust Deposits — Depósitos de garantía";
+  const legalLinksText =
+    locale === "en"
+      ? `Terms: ${termsUrl} | Privacy: ${privacyUrl}`
+      : `Términos: ${termsUrl} | Privacidad: ${privacyUrl}`;
+  const legalLinksHtml =
+    locale === "en"
+      ? `<a href="${esc(termsUrl)}" style="color:#0f766e">Terms</a> · <a href="${esc(privacyUrl)}" style="color:#0f766e">Privacy</a>`
+      : `<a href="${esc(termsUrl)}" style="color:#0f766e">Términos</a> · <a href="${esc(privacyUrl)}" style="color:#0f766e">Privacidad</a>`;
+  const text = `${copy.heading}\n\n${copy.body}\n\n${receipt ? `${receipt}\n\n` : ""}${copy.cta}: ${actionUrl}\n\n${footerTagline}\n${legalLinksText}`;
   const receiptHtml = receipt ? `<pre style="font-family:inherit;font-size:13px;line-height:1.5;white-space:pre-wrap;background:#f9fafb;border-radius:8px;padding:12px;margin:0 0 20px;color:#374151">${esc(receipt)}</pre>` : "";
-  const html = `<!doctype html><html><body style="font-family:system-ui,-apple-system,sans-serif;background:#f6f7f9;padding:24px;color:#111827"><div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><div style="font-size:13px;font-weight:700;letter-spacing:.04em;color:#0f766e;text-transform:uppercase">RentTrust</div><h1 style="font-size:20px;margin:12px 0 8px">${esc(copy.heading)}</h1><p style="font-size:15px;line-height:1.5;color:#374151;margin:0 0 20px">${esc(copy.body)}</p>${receiptHtml}<a href="${esc(actionUrl)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px">${esc(copy.cta)}</a><p style="font-size:12px;color:#6b7280;margin:24px 0 0">RentTrust — Hospitality Escrow</p></div></body></html>`;
+  const html = `<!doctype html><html><body style="font-family:system-ui,-apple-system,sans-serif;background:#f6f7f9;padding:24px;color:#111827"><div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;border:1px solid #e5e7eb"><div style="font-size:13px;font-weight:700;letter-spacing:.04em;color:#0f766e;text-transform:uppercase">RentTrust</div><h1 style="font-size:20px;margin:12px 0 8px">${esc(copy.heading)}</h1><p style="font-size:15px;line-height:1.5;color:#374151;margin:0 0 20px">${esc(copy.body)}</p>${receiptHtml}<a href="${esc(actionUrl)}" style="display:inline-block;background:#0f766e;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px">${esc(copy.cta)}</a><p style="font-size:12px;color:#6b7280;margin:24px 0 0">${esc(footerTagline)} · ${legalLinksHtml}</p></div></body></html>`;
   return { subject: copy.subject, html, text };
 }

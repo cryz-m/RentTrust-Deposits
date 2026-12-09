@@ -1,4 +1,5 @@
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
+import { renderNotificationEmail } from "../notifications/templates.ts";
 import { appendCookieHeader, getSigningSecret, signHmacPayload, verifyHmacPayload, type SessionRole } from "./session.ts";
 
 export const OTP_CHALLENGE_COOKIE_NAME = "rt_otp_challenge";
@@ -55,19 +56,34 @@ export function isEmailProviderConfigured(): boolean {
   return Boolean(key && !key.startsWith("replace-with-") && !key.includes("placeholder"));
 }
 
-export async function sendOtpEmail(email: string, code: string, expiresInMinutes: number): Promise<{ delivered: "console" | "resend" }> {
+export async function sendOtpEmail(
+  email: string,
+  code: string,
+  expiresInMinutes: number,
+  deps?: { fetch?: typeof fetch },
+): Promise<{ delivered: "console" | "resend" }> {
   if (!isEmailProviderConfigured()) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("EMAIL_PROVIDER_API_KEY must be configured in production to send OTP emails.");
+    }
     console.info(`[OTP] email=${email} code=${code} expiresInMinutes=${expiresInMinutes}`);
     return { delivered: "console" };
   }
-  const res = await fetch("https://api.resend.com/emails", {
+  const rendered = renderNotificationEmail({
+    template: "OTP_VERIFICATION",
+    locale: "es",
+    data: { code, expiresInMinutes },
+  });
+  const fetchImpl = deps?.fetch ?? fetch;
+  const res = await fetchImpl("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.EMAIL_PROVIDER_API_KEY!.trim()}`, "Content-Type": "application/json" },
     body: JSON.stringify({
-      from: process.env.EMAIL_FROM?.trim() || "RentTrust Deposits <no-reply@example.com>",
+      from: process.env.EMAIL_FROM?.trim() || "RentTrust Deposits <no-reply@renttrust.app>",
       to: [email],
-      subject: "Your RentTrust verification code",
-      text: `Your RentTrust verification code is ${code}. It expires in ${expiresInMinutes} minutes.`,
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
     }),
   });
   if (!res.ok) throw new Error(`Failed to send OTP email (${res.status}).`);
