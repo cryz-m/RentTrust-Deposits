@@ -12,6 +12,7 @@ Escrow-backed security deposit platform for short-term rentals, built on Next.js
   - `docs/legal/` — Costa Rica legal consent and compliance notes.
   - `docs/operations/` — Runbooks, such as the live Testnet E2E run.
   - `docs/research/` — Background research.
+  - `docs/grants/` — Grant paperwork, such as the [Instawards SOW](docs/grants/instawards-sow.pdf) (30-day scoped engagement for the Testnet pilot and Costa Rica legal review).
   - `docs/compliance-controls.md` — Holds, sanctions screening, dual control and compliance kill switch.
   - `docs/kyc-pii.md` — KYC identity storage, encryption, access, retention, and notes backfill.
 
