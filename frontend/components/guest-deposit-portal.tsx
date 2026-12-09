@@ -13,6 +13,8 @@ import {
   CURRENT_TERMS_HASH,
   CURRENT_TERMS_VERSION,
   DEFAULT_CONSENT_SCOPE,
+  isClaimCategory,
+  type ClaimCategory,
 } from "@/lib/legal-cr";
 
 interface ConsentReceiptData {
@@ -33,7 +35,7 @@ interface AuthenticatedDepositDetail {
     metadata: { summary?: string; photoUrl?: string; coveredConcepts?: string[] };
   };
   escrowRecord?: { fundTxHash: string | null; releaseTxHash: string | null; platformFeeBps?: number } | null;
-  latestClaim?: { id: string; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
+  latestClaim?: { id: string; category?: ClaimCategory; status: string; claimedAmount: number; resolvedHostAmount?: number | null; currency: string; reason: string; createdAt: string } | null;
   evidenceSummary?: { total: number; byStage: Record<string, number> };
   arrivalEvidence?: ArrivalEvidenceItem[];
 }
@@ -43,7 +45,7 @@ interface PublicDepositData {
   checkInAt: string; checkoutAt: string; stayLengthDays?: number; stayReviewStatus?: string;
   checkedInAt?: string | null; arrivalEvidenceEndsAt?: string | null;
   reviewDeadlineAt?: string | null;
-  latestClaim?: { category: string } | null;
+  latestClaim?: { category: ClaimCategory | string } | null;
   property: { type: string; accessibilityFeatures?: string[]; accessibilityNotes?: string | null };
   authenticatedDetail?: AuthenticatedDepositDetail;
 }
@@ -177,6 +179,8 @@ export function GuestDepositPortal({ slug, initialUser = null }: { slug: string;
   const isProtected = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW", "RELEASED", "RESOLVED_SPLIT"].includes(deposit.status);
   const isPostOnboarding = isProtected || ["CLAIM_PROPOSED", "DISPUTE_OPEN"].includes(deposit.status);
   const retainedAmount = deposit.status === "RESOLVED_SPLIT" ? (claim?.resolvedHostAmount ?? 0) : 0;
+  const rawCategory = claim?.category ?? deposit.latestClaim?.category;
+  const claimCategory = isClaimCategory(rawCategory) ? rawCategory : undefined;
   const platformFeePercent =
     detail?.escrowRecord?.platformFeeBps !== undefined ? detail.escrowRecord.platformFeeBps / 100 : undefined;
   const emailLocked = Boolean(authUser?.role === "GUEST" && detail?.guestEmail && guestEmail.toLowerCase() === detail.guestEmail.toLowerCase());
@@ -256,7 +260,7 @@ export function GuestDepositPortal({ slug, initialUser = null }: { slug: string;
             id={detail.id} amount={deposit.amount} currency={deposit.currency} status={deposit.status}
             reviewDeadlineAt={deposit.reviewDeadlineAt} propertyName={propertyLabel} guestName={guestName || detail.guestName}
             fundTxHash={detail.escrowRecord?.fundTxHash} releaseTxHash={detail.escrowRecord?.releaseTxHash}
-            retainedAmount={retainedAmount} platformFeePercent={platformFeePercent}
+            retainedAmount={retainedAmount} claimCategory={claimCategory} platformFeePercent={platformFeePercent}
           />
           {deposit.status !== "RELEASED" && deposit.status !== "RESOLVED_SPLIT" && (
             <ArrivalEvidenceCard

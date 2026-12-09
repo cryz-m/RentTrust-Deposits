@@ -1,5 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
+import {
+  buildFiscalReceiptBreakdown,
+  getClaimCategoryLabel,
+  resolveClaimCategory,
+} from "@/lib/legal-cr";
 
 interface DisputeCase {
   id: string;
@@ -18,6 +23,7 @@ interface DisputeCase {
   }>;
   claimsDisputes: Array<{
     id: string;
+    category?: string | null;
     claimedAmount: string;
     reason: string;
     guestResponseNote: string | null;
@@ -141,6 +147,16 @@ export function MediationPanel() {
           const hostVal = Number(hostSplits[item.id] ?? 0);
           const guestVal = Math.max(0, Number((total - hostVal).toFixed(2)));
           const claim = item.claimsDisputes[0];
+          const claimCategory = resolveClaimCategory(claim);
+          const fiscalPreview = buildFiscalReceiptBreakdown({
+            depositAmount: total,
+            retainedAmount:
+              item.status === "RESOLVED_SPLIT"
+                ? Number(claim?.resolvedHostAmount ?? 0)
+                : hostVal,
+            currency: item.currency,
+            claimCategory,
+          });
           const arrival = item.evidenceFiles.filter((f) => f.stage === "ARRIVAL_2H");
           const disputeFiles = item.evidenceFiles.filter((f) => f.stage !== "ARRIVAL_2H");
           return (
@@ -186,9 +202,12 @@ export function MediationPanel() {
                   </p>
                   {claim && (
                     <p className="mt-1 text-slate-700">
-                      Reclamo ({Number(claim.claimedAmount).toFixed(2)} {item.currency}):{" "}
-                      {claim.reason}
+                      Reclamo [{getClaimCategoryLabel(claimCategory)}] (
+                      {Number(claim.claimedAmount).toFixed(2)} {item.currency}): {claim.reason}
                     </p>
+                  )}
+                  {fiscalPreview.invoiceNotice && (
+                    <p className="mt-1 text-slate-600">{fiscalPreview.invoiceNotice}</p>
                   )}
                   {claim?.guestResponseNote && (
                     <p className="mt-1 text-slate-700">Descargo: {claim.guestResponseNote}</p>

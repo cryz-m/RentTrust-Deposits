@@ -126,14 +126,15 @@ test("formatConsentReceiptText renders downloadable receipt with versions, hashe
 
 test("buildFiscalReceiptBreakdown distinguishes zero retention from partial retention", () => {
   const fullRefund = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 0, currency: "USDC" });
-  assert.equal(fullRefund.custodyLabel, "Garantía en custodia (exenta de IVA)");
+  assert.equal(fullRefund.custodyLabel, "Garantía en custodia (no sujeta / fuera del hecho generador del IVA mientras sea reembolsable)");
   assert.equal(fullRefund.refundedAmount, 250);
   assert.equal(fullRefund.invoiceNotice, null);
 
   const partial = buildFiscalReceiptBreakdown({ depositAmount: 250, retainedAmount: 75, currency: "USDC" });
   assert.equal(partial.refundedAmount, 175);
-  assert.ok(partial.invoiceNotice?.includes("El alojamiento debe emitir factura electrónica por el monto retenido"));
-  assert.ok(partial.summaryText.includes("Garantía en custodia (exenta de IVA)"));
+  assert.equal(partial.claimCategory, "DAMAGE");
+  assert.match(partial.invoiceNotice ?? "", /indemnización o reposición.*daños físicos/i);
+  assert.ok(partial.summaryText.includes("Garantía en custodia (no sujeta / fuera del hecho generador del IVA mientras sea reembolsable)"));
 });
 
 test("fundDepositEscrow rejects funding when TERMS_ACCEPTED audit event is missing", async () => {

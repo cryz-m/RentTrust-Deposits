@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { computePolicySettlement } from "../lib/fee-policy.ts";
+import { buildFiscalReceiptBreakdown } from "../lib/legal-cr.ts";
 import { TrustlessWorkClient } from "../lib/trustless-work.ts";
 import {
   CLAIM_RECEIPT_AUDIT_EVENTS,
@@ -15,6 +16,10 @@ import type { DepositStatus } from "../lib/deposit-state-machine.ts";
 import { EscrowServiceError } from "../server/deposits/escrow.ts";
 import type { HorizonTransactionStatus } from "../server/stellar/transactions.ts";
 import { createEscrowTestDeps } from "./helpers/escrow-test-deps.ts";
+
+// A claim without an explicit category defaults to DAMAGE, whose notice asks for tax advice
+// instead of promising an invoice.
+const DAMAGE_INVOICE_NOTICE = buildFiscalReceiptBreakdown({ depositAmount: 200, retainedAmount: 65, currency: "USDC", claimCategory: "DAMAGE" }).invoiceNotice;
 
 function createHarness(opts: { balance?: number } = {}) {
   const tw = createEscrowTestDeps({ platformFeePercent: 1, balance: opts.balance ?? 200 });
@@ -124,7 +129,7 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
     depositAmount: 200, settledBalance: 200, retainedAmount: 65, refundedAmount: 135,
     currency: "USDC", platformFeePercent: 1, platformFee: 2, networkFee: 0.6,
     retainedNetAmount: 63.7, refundedNetAmount: 133.7,
-    invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
+    claimCategory: "DAMAGE", invoiceNotice: DAMAGE_INVOICE_NOTICE,
     invoiceNoticeId: "cr-invoice-notice-retained-v1",
   });
   assert.match(String(summaryHash), /^[a-f0-9]{64}$/);
@@ -144,7 +149,7 @@ test("ACCEPT issues a fiscal receipt from the settled on-chain amounts to both p
     const text = String(n.data?.receipt);
     assert.match(text, /Monto bruto devuelto al huésped: \$135\.00 USD/);
     assert.match(text, /Monto bruto retenido: \$65\.00 USD/);
-    assert.match(text, /factura electrónica/);
+    assert.match(text, /comprobante electrónico/);
     assert.match(text, /Comisión de plataforma \(1%\): \$2\.00 USD/);
     assert.match(text, /Comisiones divididas 50\/50/);
     assert.match(text, /Neto recibido por el huésped: \$133\.70 USD/);
@@ -185,7 +190,7 @@ test("ACCEPT uses the live escrow balance, not deposit.amount, as the fee and ne
     depositAmount: 200, settledBalance: 190, retainedAmount: 65, refundedAmount: 135,
     currency: "USDC", platformFeePercent: 1, platformFee: 1.9, networkFee: 0.57,
     retainedNetAmount: 60.515, refundedNetAmount: 127.015,
-    invoiceNotice: "El alojamiento debe emitir factura electrónica por el monto retenido ($65.00 USD).",
+    claimCategory: "DAMAGE", invoiceNotice: DAMAGE_INVOICE_NOTICE,
     invoiceNoticeId: "cr-invoice-notice-retained-v1",
   });
   assert.equal(metadata[0].settledBalance, 190);

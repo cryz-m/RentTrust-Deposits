@@ -1,19 +1,19 @@
 import type { DepositStatus } from "../../lib/deposit-state-machine.ts";
+import { CLAIM_CATEGORIES, isClaimCategory, type ClaimCategory } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import { sendTransactionalNotification } from "../notifications/service.ts";
 import { EscrowServiceError, type EscrowActorRole } from "./escrow.ts";
 import { getGuestClaimDeadline } from "./claim-response.ts";
 
-export const CLAIM_CATEGORIES = ["DAMAGE", "EXTRA_CONSUMPTION", "KEYS", "OTHER"] as const;
-export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
+export { CLAIM_CATEGORIES, type ClaimCategory };
 const CLAIMABLE: readonly DepositStatus[] = ["FUNDED", "CHECKED_IN", "CHECKOUT_REVIEW"];
 
 type DepositRow = { id: string; hostId: string; assignedMediatorId?: string | null; guestEmail?: string; publicSlug?: string; amount: unknown; currency: string; status: DepositStatus; escrowOperation?: string | null };
-type ClaimRow = { id: string; depositRequestId: string; proposedById: string; claimedAmount: unknown; currency: string; reason: string; status: string };
+type ClaimRow = { id: string; depositRequestId: string; proposedById: string; category?: ClaimCategory; claimedAmount: unknown; currency: string; reason: string; status: string };
 
 export interface ProposeClaimInput {
   depositRequestId: string; actorId: string; actorRole: EscrowActorRole;
-  category: ClaimCategory; claimedAmount: number; reason: string; evidenceFileIds: string[];
+  category?: ClaimCategory; claimedAmount: number; reason: string; evidenceFileIds: string[];
 }
 
 export interface ClaimDb {
@@ -35,7 +35,8 @@ export async function proposePartialClaim(
   deps?: { db?: ClaimDb },
 ) {
   if (actorRole !== "HOST" && actorRole !== "ADMIN_MEDIATOR") throw new EscrowServiceError("Forbidden.", 403);
-  if (!CLAIM_CATEGORIES.includes(category)) throw new EscrowServiceError("Invalid claim category.", 400);
+  const resolvedCategory: ClaimCategory = category === undefined ? "DAMAGE" : category;
+  if (!isClaimCategory(resolvedCategory)) throw new EscrowServiceError("Invalid claim category.", 400);
   const trimmedReason = reason.trim();
   if (!trimmedReason) throw new EscrowServiceError("Claim reason is required.", 400);
   const ids = [...new Set(evidenceFileIds.map((id) => id.trim()).filter(Boolean))];
@@ -60,8 +61,8 @@ export async function proposePartialClaim(
     const guestRefundAmount = Number((depositAmount - claimedAmount).toFixed(6));
     const claim = await db.claimDispute.create({
       data: {
-        depositRequestId: deposit.id, proposedById: actorId, claimedAmount,
-        currency: deposit.currency || "USDC", reason: `[${category}] ${trimmedReason}`, status: "PROPOSED",
+        depositRequestId: deposit.id, proposedById: actorId, category: resolvedCategory, claimedAmount,
+        currency: deposit.currency || "USDC", reason: `[${resolvedCategory}] ${trimmedReason}`, status: "PROPOSED",
       },
     });
     await db.evidenceFile.updateMany({ where: { id: { in: ids }, depositRequestId: deposit.id }, data: { claimDisputeId: claim.id } });
@@ -83,7 +84,7 @@ export async function proposePartialClaim(
       data: {
         depositRequestId: deposit.id, actorId, actorRole, eventType: "CLAIM_PROPOSED",
         fromStatus: deposit.status, toStatus: "CLAIM_PROPOSED",
-        metadata: { claimDisputeId: claim.id, category, claimedAmount, guestRefundAmount, evidenceFileIds: ids },
+        metadata: { claimDisputeId: claim.id, category: resolvedCategory, claimedAmount, guestRefundAmount, evidenceFileIds: ids },
       },
     });
     if (deposit.guestEmail) {

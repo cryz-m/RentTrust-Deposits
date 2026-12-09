@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { formatPublicAmount } from "@/lib/deposit-ui";
 import { computePolicySettlement, DEFAULT_PLATFORM_FEE_PERCENT } from "@/lib/fee-policy";
-import { buildFiscalReceiptBreakdown } from "@/lib/legal-cr";
+import { buildFiscalReceiptBreakdown, type ClaimCategory } from "@/lib/legal-cr";
 
 type PaymentMethod = "SINPE" | "CARD";
 
@@ -25,6 +25,7 @@ export interface GuestPaymentFlowProps {
   fundTxHash?: string | null;
   releaseTxHash?: string | null;
   retainedAmount?: number;
+  claimCategory?: ClaimCategory;
   platformFeePercent?: number;
   onFunded?: (updated: FundedDepositUpdate) => void;
 }
@@ -76,6 +77,7 @@ export function GuestPaymentFlow({
   fundTxHash,
   releaseTxHash,
   retainedAmount = 0,
+  claimCategory,
   platformFeePercent = DEFAULT_PLATFORM_FEE_PERCENT,
   onFunded,
 }: GuestPaymentFlowProps) {
@@ -107,6 +109,7 @@ export function GuestPaymentFlow({
     depositAmount: amount,
     retainedAmount: effectiveRetained,
     currency,
+    ...(claimCategory ? { claimCategory } : {}),
     platformFeePercent,
     method,
   });
@@ -228,9 +231,14 @@ export function GuestPaymentFlow({
             <p className="mt-0.5 font-medium text-slate-800">{fmtRelease(reviewDeadlineAt)}</p>
           </div>
         </div>
-        <p className="rounded-xl bg-slate-50 px-3.5 py-2 text-xs text-slate-600">
-          {fiscal.custodyLabel}. {settlement.fxNotice}
-        </p>
+        <div className="space-y-1.5 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
+          <p className="font-medium text-slate-700">
+            {fiscal.custodyLabel}. {settlement.fxNotice}
+          </p>
+          {isResolvedSplit && fiscal.invoiceNotice && (
+            <p className="text-slate-700">{fiscal.invoiceNotice}</p>
+          )}
+        </div>
         <button
           type="button"
           onClick={handleDownloadReceipt}

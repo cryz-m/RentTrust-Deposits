@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { canTransitionDepositStatus, type DepositStatus } from "../../lib/deposit-state-machine.ts";
-import { buildFiscalReceiptBreakdown, type FiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
+import { buildFiscalReceiptBreakdown, resolveClaimCategory, type ClaimCategory, type FiscalReceiptBreakdown } from "../../lib/legal-cr.ts";
 import { isAdminAssignedToCase } from "../auth/case-access.ts";
 import type { DepositHoldRecord } from "../compliance/holds.ts";
 import {
@@ -18,7 +18,7 @@ import type { TransitionDepositInput } from "./transitions.ts";
 export type ClaimResponseAction = "ACCEPT" | "DISPUTE";
 type Party = { id: string; email: string; stellarPublicKey: string | null; /** Preferred language, when the user record carries one; defaults to Spanish. */ locale?: string | null };
 type EscrowData = { id: string; contractId: string; approverAddress: string; serviceProviderAddress: string; disputeResolverAddress: string; releaseTxHash: string | null; [key: string]: unknown };
-type ClaimData = { id: string; depositRequestId: string; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
+type ClaimData = { id: string; depositRequestId: string; category?: ClaimCategory | string | null; claimedAmount: unknown; currency: string; reason: string; status: string; createdAt: Date | string };
 type DepositData = { id: string; publicSlug: string; currency: string; hostId: string; guestId: string | null; assignedMediatorId?: string | null; guestEmail: string; amount: unknown; status: DepositStatus; escrowOperation?: string | null; escrowOperationStartedAt?: Date | null; escrowOperationTxHash?: string | null; escrowOperationSteps?: string | null; escrowOperationToken?: string | null; host: Party; guest: Party | null; escrowRecord: EscrowData | null; claimsDisputes: ClaimData[] };
 
 export interface RespondToClaimInput {
@@ -84,6 +84,7 @@ function buildReceiptAuditMetadata(receipt: FiscalReceiptBreakdown, platformFeeP
     retainedAmount: receipt.retainedAmount,
     refundedAmount: receipt.refundedAmount,
     currency: receipt.currency,
+    claimCategory: receipt.claimCategory,
     platformFeePercent,
     platformFee: receipt.platformFee,
     networkFee: receipt.networkFee,
@@ -152,6 +153,7 @@ export async function respondToPartialClaim(
       updatedEscrow,
       updatedClaim,
       updatedDeposit,
+      receipt: fiscalReceipt,
     } = await withEscrowOperation(
       escrowOperationStore(db.depositRequest),
       { deposit, operation: "claimAccept", allowedStatuses: ["CLAIM_PROPOSED"] },
@@ -165,6 +167,7 @@ export async function respondToPartialClaim(
         // any payout, DB write or email side effect. Fees and nets share the settled basis.
         const receipt = buildFiscalReceiptBreakdown({
           depositAmount: depositGross, retainedAmount: resolvedHostAmount, currency: deposit.currency,
+          claimCategory: resolveClaimCategory(claim),
           platformFeePercent: tx.trustlessWork.platformFeePercent,
           settledBalance: split.settledBalance,
           settledNet: { retained: split.hostPayoutAmount, refunded: split.guestPayoutAmount },
@@ -214,7 +217,7 @@ export async function respondToPartialClaim(
         });
         const updatedEscrow = await db.escrowRecord.update({ where: { id: escrow.id }, data: { releaseTxHash: split.resolveTxHash, releasedToHostAmount: split.hostNet, releasedToGuestAmount: split.guestNet, feesWithheldAmount: split.feesWithheld, resolvedAt: now } });
         const updatedClaim = await db.claimDispute.update({ where: { id: claim.id }, data: { status: "RESOLVED_SPLIT", guestRespondedAt: now, resolvedHostAmount, resolvedGuestAmount, resolvedAt: now } });
-        return { split, hostNotification, guestNotification, payout, updatedEscrow, updatedClaim, updatedDeposit };
+        return { split, hostNotification, guestNotification, payout, updatedEscrow, updatedClaim, updatedDeposit, receipt };
       },
     );
     const recordOutcome = async (eventType: string, template: string, result: NotificationResultLike | null) => {
@@ -251,7 +254,7 @@ export async function respondToPartialClaim(
     if (guestNotification) {
       await recordOutcome(CLAIM_RECEIPT_AUDIT_EVENTS.NOTIFICATION, "CLAIM_ACCEPTED_RECEIPT", await deliver(guestNotification));
     }
-    return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout };
+    return { deposit: updatedDeposit, claim: updatedClaim, escrow: updatedEscrow, payout, fiscalReceipt };
   }
 
   const trimmedNote = note?.trim() ?? "";

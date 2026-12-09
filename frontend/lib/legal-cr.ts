@@ -82,7 +82,7 @@ export const CANONICAL_TERMS_V2_TEXT = [
   `Los depósitos en escrow se resguardan en USDC sobre la red Stellar mediante contratos inteligentes Trustless Work (single-release). Al momento de la liberación o liquidación se descuentan on-chain la comisión de plataforma informada en la operación (cuando aplique) y la comisión de protocolo Trustless Work (0.3%). Los rieles locales de pago/conversión (como SINPE Móvil o tarjeta) informan su detalle antes de confirmar.`,
   ``,
   `5. SEPARACIÓN FISCAL Y CUSTODIA (MINISTERIO DE HACIENDA)`,
-  `Garantía en custodia (exenta de IVA): los fondos depositados constituyen garantía reembolsable y no ingreso gravable mientras permanezcan en resguardo o sean devueltos al huésped. Ante una retención aprobada por daños o cargos cubiertos, el alojamiento es responsable de emitir la factura electrónica ante el Ministerio de Hacienda por el monto retenido.`,
+  `Garantía en custodia (no sujeta / fuera del hecho generador del IVA mientras sea reembolsable): los fondos depositados permanecen en resguardo temporal como garantía reembolsable y no constituyen contraprestación, ingreso gravable ni pago por servicios de hospedaje mientras se mantengan en custodia o sean devueltos al huésped. Ante una retención por consumo extra o renta/estadía pendiente, el alojamiento debe emitir el comprobante electrónico correspondiente con IVA del 13%; cuando corresponda a indemnización o reposición por daños físicos o llaves/accesos, debe verificar con su asesor fiscal la emisión de comprobantes aplicables.`,
   ``,
   `6. EVIDENCIA, RECLAMOS Y DISPUTAS`,
   `El huésped dispone de una ventana de evidencia de llegada para documentar el estado inicial del inmueble. Tras el check-out, si el anfitrión no presenta un reclamo documentado dentro de la ventana de revisión acordada, el depósito se libera automáticamente. Si el anfitrión propone un reclamo con evidencia, el huésped cuenta con 48 horas para aceptarlo u objetarlo; en caso de objeción o vencimiento sin respuesta, el caso escala a mediación administrativa (ADMIN_MEDIATOR), quien resuelve con base en la evidencia documental.`,
@@ -111,6 +111,39 @@ export const CURRENT_TERMS_HASH = sha256Hex(CANONICAL_TERMS_V2_TEXT);
 export const CURRENT_PRIVACY_HASH = sha256Hex(CANONICAL_PRIVACY_V2_TEXT);
 
 export type ConsentMethod = "PUBLIC_DEPOSIT_FORM" | "OTP_VERIFIED_PORTAL" | "ADMIN_ASSISTED";
+
+export const CLAIM_CATEGORIES = ["DAMAGE", "KEYS", "EXTRA_CONSUMPTION", "UNPAID_RENT"] as const;
+export type ClaimCategory = (typeof CLAIM_CATEGORIES)[number];
+
+export const CLAIM_CATEGORY_LABELS: Record<ClaimCategory, string> = {
+  DAMAGE: "Daños físicos",
+  KEYS: "Reposición de llaves / accesos",
+  EXTRA_CONSUMPTION: "Consumo extra",
+  UNPAID_RENT: "Renta o estadía pendiente",
+};
+
+export const CUSTODY_NON_SUBJECT_LABEL =
+  "Garantía en custodia (no sujeta / fuera del hecho generador del IVA mientras sea reembolsable)";
+
+export function isClaimCategory(value: unknown): value is ClaimCategory {
+  return typeof value === "string" && (CLAIM_CATEGORIES as readonly string[]).includes(value);
+}
+
+export function getClaimCategoryLabel(category: ClaimCategory): string {
+  return CLAIM_CATEGORY_LABELS[category];
+}
+
+export function parseClaimCategory(reason: string, fallback: ClaimCategory = "DAMAGE"): ClaimCategory {
+  const match = /^\[([A-Z_]+)\]/.exec(reason.trim());
+  const candidate = match?.[1];
+  return isClaimCategory(candidate) ? candidate : fallback;
+}
+
+export function resolveClaimCategory(claim?: { category?: unknown; reason?: string | null } | null): ClaimCategory {
+  if (!claim) return "DAMAGE";
+  if (isClaimCategory(claim.category)) return claim.category;
+  return parseClaimCategory(claim.reason ?? "", "DAMAGE");
+}
 
 export interface ConsentRecord {
   termsVersion: string;
@@ -327,6 +360,8 @@ export const FISCAL_INVOICE_NOTICE_ID = "cr-invoice-notice-retained-v1";
 
 export interface FiscalReceiptBreakdown {
   custodyLabel: string;
+  claimCategory: ClaimCategory;
+  claimCategoryLabel: string;
   depositAmount: number;
   /** Balance the escrow actually distributed; equals `depositAmount` when it held the full deposit. */
   settledBalance: number;
@@ -359,10 +394,36 @@ function formatFiscalAmount(amount: number, currency: string): string {
   return code === "CRC" ? formatted : `${formatted} USD`;
 }
 
+const round6 = (n: number) => Math.round(n * 1_000_000) / 1_000_000;
+
+function buildCategoryInvoiceNotice(
+  claimCategory: ClaimCategory,
+  retainedAmount: number,
+  currency: string,
+): string | null {
+  if (retainedAmount <= 0) return null;
+  const formattedRetained = formatFiscalAmount(retainedAmount, currency);
+  const label = getClaimCategoryLabel(claimCategory);
+
+  if (claimCategory === "EXTRA_CONSUMPTION" || claimCategory === "UNPAID_RENT") {
+    return `Categoría: ${label}. El alojamiento debe emitir comprobante electrónico ante el Ministerio de Hacienda con IVA del 13% sobre el monto retenido por consumo o hospedaje (${formattedRetained}).`;
+  }
+
+  const detail = claimCategory === "DAMAGE" ? "daños físicos" : "reposición de llaves/accesos";
+  return `Categoría: ${label}. Esta retención corresponde a indemnización o reposición (${detail}) y no a un servicio de hospedaje; el alojamiento debe verificar con su asesor fiscal si corresponde emitir comprobante electrónico por servicios de reparación o reposición (${formattedRetained}).`;
+}
+
+/**
+ * Builds the Costa Rica fiscal breakdown for a security deposit and optional retention.
+ *
+ * Fees follow the 50/50 policy settlement; the custody line is labelled as not subject to IVA and
+ * the invoice notice depends on the claim category of the retention.
+ */
 export function buildFiscalReceiptBreakdown(input: {
   depositAmount: number;
   retainedAmount: number;
   currency: string;
+  claimCategory?: ClaimCategory;
   platformFeePercent?: number;
   method?: PolicyPaymentMethod;
   /**
@@ -386,11 +447,10 @@ export function buildFiscalReceiptBreakdown(input: {
   const settledBalance = input.settledBalance === undefined
     ? depositAmount
     : Math.max(0, Number(input.settledBalance) || 0);
-  const custodyLabel = "Garantía en custodia (exenta de IVA)";
-  const invoiceNotice =
-    retainedAmount > 0
-      ? `El alojamiento debe emitir factura electrónica por el monto retenido (${formatFiscalAmount(retainedAmount, input.currency)}).`
-      : null;
+  const claimCategory: ClaimCategory = isClaimCategory(input.claimCategory) ? input.claimCategory : "DAMAGE";
+  const claimCategoryLabel = getClaimCategoryLabel(claimCategory);
+  const custodyLabel = CUSTODY_NON_SUBJECT_LABEL;
+  const invoiceNotice = buildCategoryInvoiceNotice(claimCategory, retainedAmount, input.currency);
   const invoiceNoticeId = invoiceNotice ? FISCAL_INVOICE_NOTICE_ID : null;
 
   const withFees = input.platformFeePercent !== undefined;
@@ -455,7 +515,13 @@ export function buildFiscalReceiptBreakdown(input: {
       ? [`Saldo liquidado en escrow: ${formatFiscalAmount(settledBalance, input.currency)}`]
       : []),
     `Monto bruto devuelto al huésped: ${formatFiscalAmount(refundedAmount, input.currency)}`,
-    ...(invoiceNotice ? [`Monto bruto retenido: ${formatFiscalAmount(retainedAmount, input.currency)}`, invoiceNotice] : []),
+    ...(invoiceNotice
+      ? [
+          `Categoría de retención: ${claimCategoryLabel}`,
+          `Monto bruto retenido: ${formatFiscalAmount(retainedAmount, input.currency)}`,
+          invoiceNotice,
+        ]
+      : []),
     ...(fees
       ? [
           `Comisión de plataforma (${fees.platformFeePercent}%): ${formatFiscalAmount(printed.platformFee, input.currency)}`,
@@ -476,6 +542,8 @@ export function buildFiscalReceiptBreakdown(input: {
 
   return {
     custodyLabel,
+    claimCategory,
+    claimCategoryLabel,
     depositAmount,
     settledBalance,
     retainedAmount,
