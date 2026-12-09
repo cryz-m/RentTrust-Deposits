@@ -25,10 +25,14 @@ export default function LegalTermsPage() {
           <h2 className="text-base font-bold text-slate-900">2. Transparencia y defensa del consumidor (Ley N.º 7472 · MEIC)</h2>
           <p>
             En cumplimiento de la Ley de Promoción de la Competencia y Defensa Efectiva del Consumidor (Ley N.º 7472), el huésped conoce de previo el monto
-            exacto del depósito, los conceptos cubiertos, el plazo de revisión posterior al check-out y las reglas de devolución automática sin cargos ocultos.
+            exacto del depósito, las comisiones aplicables divididas 50/50 entre huésped y anfitrión (con descuento de entrada al pagar por SINPE), el plazo de
+            revisión posterior al check-out y la conversión al tipo de cambio vigente al momento de la liquidación.
           </p>
           <p>
-            Si el anfitrión no presenta un reclamo documentado dentro de la ventana de revisión acordada, el depósito se libera automáticamente de forma íntegra.
+            Si el anfitrión no presenta un reclamo documentado dentro de la ventana de revisión acordada, el depósito se libera automáticamente descontando
+            únicamente la porción de comisiones informada previamente (50/50). En cancelaciones previas al check-in, el depósito es reembolsable si el huésped
+            cancela con 48 horas o más de anticipación, o si cancela el anfitrión; si el huésped cancela con menos de 48 horas, no es reembolsable y se
+            retiene a favor del anfitrión (sujeto a 13% de IVA).
           </p>
         </section>
 

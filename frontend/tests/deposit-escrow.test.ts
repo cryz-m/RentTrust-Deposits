@@ -31,7 +31,7 @@ function createHarness(
     ...tw.deps,
     platformAddress: tw.platformAddress,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: {
         upsert: async ({ create }) => { upserted = create; return { id: "esc_1", ...create } as never; },
         update: async ({ data }) => ({ ...deposit.escrowRecord!, ...data }),

@@ -29,7 +29,7 @@ export async function GET(request: Request, context: { params: Promise<{ slug: s
       property: true,
       escrowRecord: { select: { fundTxHash: true, releaseTxHash: true, fundedAt: true, resolvedAt: true, platformFeeBps: true } },
       claimsDisputes: { orderBy: { createdAt: "desc" }, take: 1, select: { id: true, status: true, claimedAmount: true, resolvedHostAmount: true, currency: true, reason: true, createdAt: true } },
-      evidenceFiles: { select: { id: true, stage: true, originalFilename: true, notes: true, createdAt: true } },
+      evidenceFiles: { where: { verificationFailedAt: null }, select: { id: true, stage: true, originalFilename: true, notes: true, createdAt: true } },
     },
   });
   if (!record) return NextResponse.json({ error: "Deposit link not found." }, { status: 404 });

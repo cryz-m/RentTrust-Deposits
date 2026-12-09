@@ -81,7 +81,23 @@ async function recoverSubmitted(
  * Returns the network hash of the submitted envelope — never a made-up value.
  */
 export async function executeEscrowTx(
-  input: { depositId: string; operation: string; tx: UnsignedTransactionResponse; signer: EscrowSigner },
+  input: {
+    depositId: string;
+    operation: string;
+    tx: UnsignedTransactionResponse;
+    signer: EscrowSigner;
+    /**
+     * Called with the signed envelope's hash and the step (`operation`) it belongs to,
+     * before anything is submitted (see escrow-operation.ts).
+     */
+    onSigned?: (txHash: string, step: string) => Promise<void>;
+    /**
+     * Called immediately before a live network submission. A failure before
+     * this point is deterministic (nothing can land) and may release the claim;
+     * after it, the outcome is unknown and the claim must be kept.
+     */
+    onSubmit?: () => Promise<void>;
+  },
   deps: ResolvedEscrowTxDeps,
 ): Promise<{ txHash: string; contractId: string | null }> {
   const signedXdr = input.signer.kind === "user"
@@ -90,10 +106,14 @@ export async function executeEscrowTx(
   // The inner envelope's hash: Horizon indexes fee-bumps by it, and it is the only hash known locally
   // before a submit response arrives.
   const innerHash = transactionHashHex(signedXdr);
+  // Record the signed hash before anything is submitted, so a lost response can be reconciled.
+  await input.onSigned?.(innerHash, input.operation);
 
   if (input.operation === "deployEscrow") {
     // A deploy is never reconciled: the caller needs the contract id that only the TW response
     // carries, and inventing one would point the deposit at a contract that may not exist.
+    // Simulated runs reach no ledger, so their failures are deterministic too.
+    if (input.tx.mode !== "simulated") await input.onSubmit?.();
     const sent = await deps.trustlessWork.sendTransaction({ depositId: input.depositId, operation: input.operation, signedXdr, txHash: innerHash });
     // Never report a live hash as done until Horizon confirms the envelope succeeded; simulated runs have no ledger.
     if (sent.mode === "live") await deps.verifyTx(sent.txHash);
@@ -105,6 +125,7 @@ export async function executeEscrowTx(
   // A simulated envelope has no ledger; even with a sponsor configured it must never reach Horizon.
   if (bumped.mode === "sponsored" && input.tx.mode !== "simulated") {
     let submitted: { hash: string };
+    await input.onSubmit?.();
     try {
       submitted = await deps.submitFeeBumpXdr(bumped.feeBumpXdr);
     } catch (error) {
@@ -119,6 +140,7 @@ export async function executeEscrowTx(
   // Trustless Work only accepts the inner envelope. Send it explicitly, never `bumped.feeBumpXdr`,
   // and report the inner hash: the local fee-bump envelope was never submitted through this path.
   let sent: SentTransactionResponse;
+  if (input.tx.mode !== "simulated") await input.onSubmit?.();
   try {
     sent = await deps.trustlessWork.sendTransaction({ depositId: input.depositId, operation: input.operation, signedXdr, txHash: innerHash });
   } catch (error) {

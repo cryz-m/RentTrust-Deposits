@@ -51,7 +51,7 @@ function createCancelHarness(holdStore: HoldStore) {
   const deps: LifecycleDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit, update: async ({ data }) => Object.assign(deposit, data) },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }), update: async ({ data }) => Object.assign(deposit, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(deposit.escrowRecord, data) },
       depositHold: holdStore.db.depositHold,
       auditEvent: holdStore.db.auditEvent,
@@ -88,7 +88,7 @@ function createClaimHarness(holdStore: HoldStore) {
   const deps: ClaimResponseDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       evidenceFile: { updateMany: async () => ({ count: 0 }) },
@@ -127,7 +127,7 @@ function createMediationHarness(holdStore: HoldStore) {
   const deps: MediationDeps = {
     ...tw.deps,
     db: {
-      depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit },
+      depositRequest: { findMany: async () => [deposit], findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: { update: async ({ data }) => Object.assign(escrow, data) },
       claimDispute: { update: async ({ data }) => Object.assign(claim, data) },
       depositHold: holdStore.db.depositHold,

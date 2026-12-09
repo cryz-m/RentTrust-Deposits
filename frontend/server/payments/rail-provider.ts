@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
+import { isProductionOrMainnet } from "../compliance/screening.ts";
 
 export const PAYMENT_METHODS = ["SINPE", "CARD"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const FEE_ABSORPTION_POLICIES = ["HOST_ABSORBS", "GUEST_PAYS", "PLATFORM_ABSORBS"] as const;
+export const FEE_ABSORPTION_POLICIES = ["HOST_ABSORBS", "GUEST_PAYS", "PLATFORM_ABSORBS", "SPLIT_50_50"] as const;
 export type FeeAbsorptionPolicy = (typeof FEE_ABSORPTION_POLICIES)[number];
 
 export type EstimateFeesInput = { amountUsd: number; method: PaymentMethod; policy?: FeeAbsorptionPolicy };
@@ -87,8 +88,18 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
     assertPositiveAmount(amountUsd);
     const grossAmount = roundCents(amountUsd);
     const feeAmount = method === "SINPE" ? 0 : roundCents(grossAmount * 0.029 + 0.3);
-    const guestChargedAmount = policy === "GUEST_PAYS" ? roundCents(grossAmount + feeAmount) : grossAmount;
-    const hostFeeAmount = policy === "HOST_ABSORBS" ? feeAmount : 0;
+    const guestChargedAmount =
+      policy === "GUEST_PAYS"
+        ? roundCents(grossAmount + feeAmount)
+        : policy === "SPLIT_50_50"
+          ? roundCents(grossAmount + feeAmount / 2)
+          : grossAmount;
+    const hostFeeAmount =
+      policy === "HOST_ABSORBS"
+        ? feeAmount
+        : policy === "SPLIT_50_50"
+          ? roundCents(feeAmount - roundCents(feeAmount / 2))
+          : 0;
     return { method, policy, grossAmount, feeAmount, netUsdcAmount: grossAmount, guestChargedAmount, hostFeeAmount };
   }
 
@@ -148,9 +159,50 @@ export class TestnetMockRailProvider implements PaymentRailProvider {
   }
 }
 
+export const PAYMENT_RAIL_NOT_CONFIGURED = "PAYMENT_RAIL_NOT_CONFIGURED";
+export const MOCK_RAIL = "mock";
+export const PAYMENT_RAIL_MODES = ["mock", "sandbox", "live"] as const;
+
+export class PaymentRailConfigurationError extends Error {
+  readonly code = PAYMENT_RAIL_NOT_CONFIGURED;
+  readonly status = 503;
+  constructor(message: string) {
+    super(message);
+    this.name = "PaymentRailConfigurationError";
+  }
+}
+
+export type PaymentRailMode = typeof MOCK_RAIL | "not-configured";
+
+/**
+ * Which rail this environment may use, without building it. `PAYMENT_RAIL_MODE`
+ * is `mock`, `sandbox` or `live`.
+ * - Production (`APP_ENV`/`NODE_ENV` production or mainnet): no live rail is
+ *   implemented yet, so every value is refused.
+ * - Outside production only `mock` is implemented; `sandbox`, `live` and unknown
+ *   values are refused until a provider exists.
+ * - A deployed non-production build (`NODE_ENV=production`, e.g. staging on
+ *   Testnet) must opt in with `PAYMENT_RAIL_MODE=mock`.
+ * - Local development and tests default to the mock.
+ */
+export function resolvePaymentRailMode(env: Record<string, string | undefined> = process.env): PaymentRailMode {
+  const configured = env.PAYMENT_RAIL_MODE?.trim().toLowerCase() || null;
+  if (isProductionOrMainnet(env)) return "not-configured";
+  if (configured === MOCK_RAIL) return MOCK_RAIL;
+  if (configured) return "not-configured";
+  return env.NODE_ENV === "production" ? "not-configured" : MOCK_RAIL;
+}
+
 let cachedProvider: PaymentRailProvider | null = null;
 
-export function getPaymentRailProvider(): PaymentRailProvider {
+export function getPaymentRailProvider(env: Record<string, string | undefined> = process.env): PaymentRailProvider {
+  if (resolvePaymentRailMode(env) !== MOCK_RAIL) {
+    throw new PaymentRailConfigurationError(
+      isProductionOrMainnet(env)
+        ? "No live payment rail is configured; simulated payouts are not allowed in production."
+        : `Payment rail is not configured; set PAYMENT_RAIL_MODE=${MOCK_RAIL} to use the mock outside production.`,
+    );
+  }
   if (!cachedProvider) cachedProvider = new TestnetMockRailProvider();
   return cachedProvider;
 }

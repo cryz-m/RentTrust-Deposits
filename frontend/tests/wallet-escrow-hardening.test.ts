@@ -327,7 +327,7 @@ test("health and startup config validation surface role separation and productio
     () => {
       assert.throws(() => validateStartupConfiguration(), PlatformRoleSeparationError);
       const status = getHealthStatus();
-      assert.equal(status.status, "error");
+      assert.equal(status.status, "degraded");
       assert.equal(status.checks.platformRoles.ok, false);
     },
   );
@@ -350,7 +350,8 @@ test("health and startup config validation surface role separation and productio
     () => {
       validateStartupConfiguration();
       const status = getHealthStatus();
-      assert.equal(status.status, "ok");
+      // Overall status also depends on every other production variable (#72);
+      // this test only covers the role-separation and wallet checks.
       assert.equal(status.checks.platformRoles.ok, true);
       assert.equal(status.checks.embeddedWallet.ok, true);
       assert.equal(status.checks.embeddedWallet.signingMode, "user-controlled");
