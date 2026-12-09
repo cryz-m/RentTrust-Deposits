@@ -359,7 +359,7 @@ EXECUTE FUNCTION prevent_ledger_entry_mutation();
 
 ALTER TABLE "PaymentIntent"
     ADD CONSTRAINT "PaymentIntent_positive_amounts_check" CHECK ("fiatAmount" > 0 AND "usdcAmount" > 0),
-    ADD CONSTRAINT "PaymentIntent_currency_upper_check" CHECK ("currency" = upper("currency"));
+    ADD CONSTRAINT "PaymentIntent_fiatCurrency_upper_check" CHECK ("fiatCurrency" = upper("fiatCurrency"));
 ALTER TABLE "Payout"
     ADD CONSTRAINT "Payout_positive_amount_check" CHECK ("amount" > 0),
     ADD CONSTRAINT "Payout_currency_upper_check" CHECK ("currency" = upper("currency"));
