@@ -99,21 +99,22 @@ export default function AccessibilityPage() {
               5. Comentarios y solicitudes de ajuste
             </h2>
             <p>
-              Si encuentras una barrera de accesibilidad o necesitas un ajuste razonable, escríbenos
-              a{" "}
-              <a
-                href="mailto:accesibilidad@renttrust.app"
+              Si encuentras una barrera de accesibilidad o necesitas un ajuste razonable, repórtalo
+              al anfitrión de tu estadía o por el canal de soporte que uses habitualmente con el
+              equipo de RentTrust. Incluye, si es posible, la página, el navegador o la tecnología
+              de asistencia que usas y una descripción del problema.
+            </p>
+            <p className="rounded-lg bg-slate-50 p-3 text-slate-700">
+              <strong>Correo de accesibilidad:</strong> pendiente de confirmación. Se publicará aquí
+              cuando el responsable del servicio confirme el canal dedicado, igual que el correo de
+              privacidad del{" "}
+              <Link
+                href="/legal/privacy"
                 className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
               >
-                accesibilidad@renttrust.app
-              </a>
-              . Incluye, si es posible, la página, el navegador o tecnología de asistencia que usas
-              y una descripción del problema.
-            </p>
-            <p>
-              Respondemos las solicitudes en un plazo objetivo de cinco días hábiles e informamos si
-              el ajuste requiere trabajo planificado. También puedes reportar el problema por el
-              canal de soporte que uses habitualmente con el equipo de RentTrust.
+                Aviso de privacidad
+              </Link>
+              .
             </p>
           </section>
 
@@ -136,6 +137,14 @@ export default function AccessibilityPage() {
                     className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
                   >
                     Términos y condiciones
+                  </Link>
+                </li>
+                <li>
+                  <Link
+                    href="/legal/privacy"
+                    className="font-semibold text-emerald-700 underline underline-offset-2 hover:text-emerald-800"
+                  >
+                    Aviso de privacidad
                   </Link>
                 </li>
                 <li>

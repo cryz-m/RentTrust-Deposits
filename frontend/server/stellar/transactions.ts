@@ -72,7 +72,12 @@ export const getHorizonUrl = () => (process.env.STELLAR_HORIZON_URL?.trim() || D
 export function getNetworkPassphrase(): string {
   const explicit = process.env.STELLAR_NETWORK_PASSPHRASE?.trim();
   if (explicit) return explicit;
-  return process.env.NEXT_PUBLIC_STELLAR_NETWORK === "MAINNET" ? Networks.PUBLIC : Networks.TESTNET;
+  // Must match `getConfiguredStellarNetwork` in server/config/runtime-config.ts,
+  // which validates the same variable after trim().toUpperCase(): an XDR built
+  // for the wrong passphrase cannot be submitted.
+  return process.env.NEXT_PUBLIC_STELLAR_NETWORK?.trim().toUpperCase() === "MAINNET"
+    ? Networks.PUBLIC
+    : Networks.TESTNET;
 }
 
 export function getUsdcAsset(): Asset {
@@ -211,6 +216,21 @@ export async function verifyHorizonTransactionSuccess(
     await wait(pause);
   }
   throw new Error(`Transaction ${txHash} was not found on Horizon (${polls} of ${HORIZON_TX_ATTEMPTS} polls, ${budgetMs}ms budget).`);
+}
+
+export type HorizonTransactionStatus = "SUCCESS" | "FAILED" | "NOT_FOUND";
+
+/**
+ * One lookup of a transaction hash, without waiting for ingestion. Used to
+ * decide whether an interrupted escrow operation already landed. Lookup errors
+ * other than 404 throw: an unknown outcome must not be read as "not found".
+ */
+export async function getHorizonTransactionStatus(txHash: string, fetchFn: FetchLike = fetch): Promise<HorizonTransactionStatus> {
+  const res = await fetchWithRetry(fetchFn, `${getHorizonUrl()}/transactions/${encodeURIComponent(txHash)}`);
+  if (res.status === 404) return "NOT_FOUND";
+  if (!res.ok) throw new Error(`Horizon transaction lookup failed (${res.status}) for ${txHash}.`);
+  const payload = (await res.json()) as { successful?: unknown };
+  return payload.successful === true ? "SUCCESS" : "FAILED";
 }
 
 /**

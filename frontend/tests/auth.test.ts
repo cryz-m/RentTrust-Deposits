@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createOtpChallenge, generateOtpCode, sendOtpEmail, verifyOtpChallenge } from "../server/auth/otp.ts";
-import { buildGoogleAuthUrl, isGoogleOAuthConfigured, verifyOAuthState } from "../server/auth/google.ts";
-import { SESSION_COOKIE_NAME, clearSessionCookie, getSessionFromRequest, setSessionCookie, signSessionToken, verifySessionToken } from "../server/auth/session.ts";
+import { buildGoogleAuthUrl, isGoogleOAuthConfigured, sanitizeNextPath, verifyOAuthState } from "../server/auth/google.ts";
+import { SESSION_COOKIE_NAME, clearSessionCookie, getSessionFromRequest, setSessionCookie, signHmacPayload, signSessionToken, verifySessionToken } from "../server/auth/session.ts";
 import { getEvidenceActor } from "../server/storage/presigned-s3.ts";
 
 test("signSessionToken and verifySessionToken validate signature and expiry", () => {
@@ -138,4 +138,56 @@ test("signSessionToken and verifySessionToken preserve optional sessionId and ot
     otpVerifiedAt: "2026-12-08T01:00:00.000Z",
     exp: 1_900_000_000,
   });
+});
+
+test("sanitizeNextPath blocks open redirects, backslashes, and control chars while preserving safe relative paths", () => {
+  const rejectedInputs = [
+    undefined,
+    null,
+    "",
+    123 as unknown as string,
+    "/\\evil.example",
+    "\\\\evil.example",
+    "//evil.example",
+    "///evil.example",
+    "/.//evil.example",
+    "/..//evil.example",
+    "/%2e%2e//evil.example",
+    "/%2e//evil.example",
+    "https://evil.example",
+    "http://evil.example/dashboard",
+    "javascript:alert(1)",
+    " /dashboard",
+    "/\t/evil",
+    "/\r/evil",
+    "/\n/evil",
+    "/dashboard\r",
+    "/dashboard\n",
+    "/dashboard\0",
+    "/dashboard\x1f",
+    "/dashboard\x7f",
+    "/dashboard\\evil",
+  ];
+  for (const input of rejectedInputs) {
+    assert.equal(sanitizeNextPath(input), "/dashboard", `Expected ${JSON.stringify(input)} to fall back to /dashboard`);
+  }
+
+  for (const encoded of ["/%5cevil.example", "/%5Cevil.example", "/%2f%2fevil.example", "/%09/evil.example"]) {
+    const sanitized = sanitizeNextPath(encoded);
+    assert.equal(new URL(sanitized, "https://app.renttrust.test").origin, "https://app.renttrust.test");
+    assert.ok(sanitized.startsWith("/") && !sanitized.startsWith("//") && !sanitized.includes("\\"));
+  }
+
+  assert.equal(sanitizeNextPath("/dashboard"), "/dashboard");
+  assert.equal(sanitizeNextPath("/mis-solicitudes"), "/mis-solicitudes");
+  assert.equal(sanitizeNextPath("/dashboard?tab=1#top"), "/dashboard?tab=1#top");
+
+  const now = 1_700_000_000_000;
+  const legacyToken = signHmacPayload({
+    nonce: "nonce-1",
+    role: "GUEST",
+    next: "/\\evil.example",
+    exp: Math.floor(now / 1000) + 600,
+  });
+  assert.equal(verifyOAuthState(legacyToken, "nonce-1", now + 1000)?.next, "/dashboard");
 });

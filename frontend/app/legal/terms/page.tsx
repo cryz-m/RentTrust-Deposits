@@ -112,7 +112,7 @@ export default function LegalTermsPage() {
               En cumplimiento de la Ley de Promoción de la Competencia y Defensa Efectiva del
               Consumidor (Ley N.º 7472), el huésped conoce de previo el monto exacto del depósito, la
               moneda, los conceptos cubiertos, el plazo de revisión posterior al check-out y las
-              reglas de devolución automática sin cargos ocultos.
+              reglas de devolución automática sin costos ocultos.
             </p>
             <p>
               <strong>Aviso sobre derecho de retracto (Art. 40, Ley N.º 7472):</strong> cuando la
@@ -121,6 +121,12 @@ export default function LegalTermsPage() {
               y de desistimiento o retracto dentro de los términos legales antes de que la estadía o
               el servicio de resguardo quede ejecutado, sin perjuicio de las condiciones de
               cancelación informadas previamente por el alojamiento.
+            </p>
+            <p>
+              <strong>Cancelaciones antes del check-in:</strong> el depósito es reembolsable si el
+              huésped cancela con 48 horas o más de anticipación, o si cancela el anfitrión. Si el
+              huésped cancela con menos de 48 horas, no es reembolsable y se retiene a favor del
+              anfitrión (sujeto a 13% de IVA).
             </p>
           </section>
 

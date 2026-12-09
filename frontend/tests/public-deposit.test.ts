@@ -190,3 +190,18 @@ test("parseClaimCategory derives a safe category from the stored reason prefix",
   assert.equal(parseClaimCategory("[UNKNOWN] Algo"), "OTHER");
   assert.equal(parseClaimCategory("sin categoría"), "OTHER");
 });
+
+test("authenticated detail excludes failed evidence uploads", () => {
+  const record = makeDepositRecord();
+  record.evidenceFiles!.push({
+    id: "ev_failed",
+    stage: "ARRIVAL_2H",
+    originalFilename: "tampered.jpg",
+    notes: "bad hash",
+    createdAt: "2026-06-01T16:10:00.000Z",
+    verificationFailedAt: "2026-06-01T16:10:05.000Z",
+  });
+  const detail = buildDepositResponse(record, { userId: "host_1", role: "HOST", email: "host@example.com" }).authenticatedDetail;
+  assert.deepEqual(detail?.evidenceSummary, { total: 2, byStage: { ARRIVAL_2H: 1, CHECKOUT_CLAIM: 1 } });
+  assert.deepEqual(detail?.arrivalEvidence.map((item) => item.id), ["ev_1"]);
+});

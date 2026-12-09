@@ -13,6 +13,7 @@ function createHarness(
   status: DepositStatus = "DRAFT",
   withEscrow = false,
   third: string | null | HarnessProperty = null,
+  currency = "USDC",
 ) {
   const assignedMediatorId = typeof third === "string" ? third : null;
   const property: HarnessProperty =
@@ -20,7 +21,7 @@ function createHarness(
   const auditEvents: Array<Record<string, unknown>> = [];
   const tw = createEscrowTestDeps();
   const deposit = {
-    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", assignedMediatorId, amount: "250.000000", currency: "USDC", status,
+    id: "dep_1", publicSlug: "villa-azul", hostId: "host_1", guestId: "guest_1", assignedMediatorId, amount: "250.000000", currency, status,
     host: { id: "host_1", email: "host@example.com", stellarPublicKey: null as string | null },
     guest: { id: "guest_1", email: "guest@example.com", stellarPublicKey: null as string | null },
     property,
@@ -31,7 +32,7 @@ function createHarness(
     ...tw.deps,
     platformAddress: tw.platformAddress,
     db: {
-      depositRequest: { findUnique: async () => deposit },
+      depositRequest: { findUnique: async () => deposit, updateMany: async () => ({ count: 1 }) },
       escrowRecord: {
         upsert: async ({ create }) => { upserted = create; return { id: "esc_1", ...create } as never; },
         update: async ({ data }) => ({ ...deposit.escrowRecord!, ...data }),
@@ -175,4 +176,35 @@ test("admin mediator actions are limited to cases explicitly assigned to them", 
     () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "med_1", actorRole: "ADMIN_MEDIATOR" }, unassigned.deps),
     (e: unknown) => e instanceof EscrowServiceError && e.status === 403,
   );
+});
+
+test("deployDepositEscrow and fundDepositEscrow reject legacy non-USDC (e.g. CRC) deposits with 422 before touching Trustless Work", async () => {
+  for (const currency of ["CRC", "USD"]) {
+    const deployHarness = createHarness("PENDING_FUND", false, null, currency);
+    await assert.rejects(
+      () => deployDepositEscrow({ depositRequestId: "dep_1", actorId: "host_1", actorRole: "HOST" }, deployHarness.deps),
+      (e: unknown) => e instanceof EscrowServiceError && e.status === 422 && /USDC/i.test(e.message),
+    );
+    assert.deepEqual(deployHarness.tw.calls, []);
+    assert.deepEqual(deployHarness.tw.sent, []);
+    assert.equal(deployHarness.auditEvents.length, 0);
+
+    const fundWithoutEscrow = createHarness("PENDING_FUND", false, null, currency);
+    await assert.rejects(
+      () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, fundWithoutEscrow.deps),
+      (e: unknown) => e instanceof EscrowServiceError && e.status === 422 && /USDC/i.test(e.message),
+    );
+    assert.deepEqual(fundWithoutEscrow.tw.calls, []);
+    assert.deepEqual(fundWithoutEscrow.tw.sent, []);
+    assert.equal(fundWithoutEscrow.auditEvents.length, 0);
+
+    const fundWithEscrow = createHarness("PENDING_FUND", true, null, currency);
+    await assert.rejects(
+      () => fundDepositEscrow({ depositRequestId: "dep_1", actorId: "guest_1", actorRole: "GUEST" }, fundWithEscrow.deps),
+      (e: unknown) => e instanceof EscrowServiceError && e.status === 422 && /USDC/i.test(e.message),
+    );
+    assert.deepEqual(fundWithEscrow.tw.calls, []);
+    assert.deepEqual(fundWithEscrow.tw.sent, []);
+    assert.equal(fundWithEscrow.auditEvents.length, 0);
+  }
 });

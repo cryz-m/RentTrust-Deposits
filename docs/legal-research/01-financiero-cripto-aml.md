@@ -1,5 +1,7 @@
 # RentTrust Deposits — Investigación legal: finanzas, criptoactivos, pagos y AML/CFT (Costa Rica)
 
+> **Nota sobre rutas (a la fecha de corte, 2026-12-06):** este memo cita `docs/legal-compliance-cr.md`, que era la ruta vigente al redactarlo. Ese documento se movió y hoy está en [`docs/legal/legal-compliance-cr.md`](../legal/legal-compliance-cr.md). Las citas del memo se conservan sin cambios porque describen el texto de ese documento en la fecha del memo.
+
 **Fecha de corte:** 6 de diciembre de 2026  
 **Alcance:** únicamente el bloque financiero, de activos virtuales, sistemas de pago y prevención de legitimación de capitales, financiamiento al terrorismo y financiamiento de la proliferación de armas de destrucción masiva (LC/FT/FPADM).  
 **No cubre:** protección al consumidor, contratación electrónica, datos personales, tributos, hospedaje/turismo, arrendamientos, uso de suelo, patentes municipales, evidencia y valor probatorio. Esos bloques se tratan en los otros memos de la serie.  
